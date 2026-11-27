@@ -1,6 +1,7 @@
 //! The editors state
 pub mod highlight;
 pub mod mode;
+mod revision;
 mod search;
 pub mod selection;
 mod undo;
