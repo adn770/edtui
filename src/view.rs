@@ -70,6 +70,9 @@ pub struct EditorView<'a, 'b> {
     /// An optional syntax highlighter.
     #[cfg(feature = "syntax-highlighting")]
     pub(crate) syntax_highlighter: Option<SyntaxHighlighter>,
+
+    /// Whether the horizontal offset is left as set, instead of following the cursor.
+    pub(crate) free_hscroll: bool,
 }
 
 impl<'a, 'b> EditorView<'a, 'b> {
@@ -81,6 +84,7 @@ impl<'a, 'b> EditorView<'a, 'b> {
             theme: EditorTheme::default(),
             #[cfg(feature = "syntax-highlighting")]
             syntax_highlighter: None,
+            free_hscroll: false,
         }
     }
 
@@ -145,9 +149,33 @@ impl<'a, 'b> EditorView<'a, 'b> {
     }
 
     /// Sets whether the horizontal offset stays where it is instead of following the cursor.
+    /// Off by default. With line wrapping on there is no horizontal offset, and the option
+    /// has no effect.
+    ///
+    /// When on, rendering never changes the horizontal offset: it keeps the value set with
+    /// [`EditorState::set_viewport_offset`], wherever the cursor is. A cursor whose column lies
+    /// outside the visible columns is not drawn, and
+    /// [`EditorState::cursor_screen_position`] returns `None`. The vertical offset still
+    /// follows the cursor.
+    ///
+    /// The option belongs to this view and is not stored in the state, so a later view
+    /// built without it follows the cursor again.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use edtui::{EditorState, EditorView};
+    ///
+    /// let mut state = EditorState::default();
+    /// state.set_viewport_offset(100, 0);
+    ///
+    /// // Keep the horizontal offset at 100 whatever the cursor does.
+    /// EditorView::new(&mut state).wrap(false).free_hscroll(true);
+    /// ```
     #[must_use]
-    pub fn free_hscroll(self, _free: bool) -> Self {
-        todo!("S007")
+    pub fn free_hscroll(mut self, free: bool) -> Self {
+        self.free_hscroll = free;
+        self
     }
 
     pub(super) fn get_wrap(&self) -> bool {
@@ -254,6 +282,7 @@ impl Widget for EditorView<'_, '_> {
         let width = content_main.width as usize;
         let height = content_main.height as usize;
         let wrap_lines = self.get_wrap();
+        let free_hscroll = self.free_hscroll && !wrap_lines;
         let tab_width = self.get_tab_width();
         let line_numbers = self.get_line_numbers();
         let lines = &self.state.lines;
@@ -277,9 +306,14 @@ impl Widget for EditorView<'_, '_> {
                 view_state.update_viewport_vertical_wrap(width, height, cursor.row, lines),
             )
         } else {
-            let line = lines.get(RowIndex::new(cursor.row));
+            let offset_x = if free_hscroll {
+                view_state.viewport.x
+            } else {
+                let line = lines.get(RowIndex::new(cursor.row));
+                view_state.update_viewport_horizontal(width, cursor.col, line)
+            };
             (
-                view_state.update_viewport_horizontal(width, cursor.col, line),
+                offset_x,
                 view_state.update_viewport_vertical(height, cursor.row),
             )
         };
@@ -291,7 +325,10 @@ impl Widget for EditorView<'_, '_> {
         };
         let selections = vec![&self.state.selection, &search_selection];
 
-        let mut cursor_position: Option<Position> = None;
+        // Stays `None` if the cursor's row is not drawn. With free horizontal scrolling the
+        // cursor may lie outside the visible columns, where it has no screen position and
+        // is not drawn: `Some(None)`.
+        let mut cursor_position: Option<Option<Position>> = None;
         let mut content_area = content_main;
         let mut gutter_row_area = gutter_area;
         let mut num_rendered_rows = 0;
@@ -376,11 +413,14 @@ impl Widget for EditorView<'_, '_> {
 
             // Determine the cursor position.
             if row_index == cursor.row {
-                cursor_position = Some(render_line.data_coordinate_to_screen_coordinate(
+                let position = render_line.data_coordinate_to_screen_coordinate(
                     cursor.col.saturating_sub(offset_x),
                     content_area,
                     tab_width,
-                ));
+                );
+                let outside =
+                    free_hscroll && (cursor.col < offset_x || position.x >= content_area.right());
+                cursor_position = Some((!outside).then_some(position));
             }
 
             // Render the current line.
@@ -392,16 +432,16 @@ impl Widget for EditorView<'_, '_> {
         }
 
         // Compute the final cursor position.
-        let final_cursor_position = cursor_position.unwrap_or(Position::new(
+        let final_cursor_position = cursor_position.unwrap_or(Some(Position::new(
             content_main.left(),
             content_main.top() + self.state.cursor.row as u16,
-        ));
+        )));
 
         // Store the cursor screen position for external access.
-        self.state.view.cursor_screen_position = Some(final_cursor_position);
+        self.state.view.cursor_screen_position = final_cursor_position;
 
         // Render the cursor on top.
-        if let Some(cell) = buf.cell_mut(final_cursor_position) {
+        if let Some(cell) = final_cursor_position.and_then(|p| buf.cell_mut(p)) {
             cell.set_style(self.theme.cursor_style);
         }
 
