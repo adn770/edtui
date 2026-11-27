@@ -28,6 +28,20 @@ pub struct SyntaxHighlighter {
     syntax_set: Arc<SyntaxSet>,
 }
 
+impl Clone for SyntaxHighlighter {
+    fn clone(&self) -> Self {
+        todo!("S009")
+    }
+}
+
+#[cfg(test)]
+impl SyntaxHighlighter {
+    /// Number of lines highlighted so far through this highlighter's cache. Test-only.
+    pub(crate) fn highlighted_line_count(&self) -> usize {
+        todo!("S009")
+    }
+}
+
 #[derive(Debug)]
 pub enum SyntaxHighlighterError<'a> {
     ThemeNotFound(&'a str),

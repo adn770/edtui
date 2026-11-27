@@ -3,6 +3,8 @@ mod internal;
 mod layered_highlight_tests;
 pub(crate) mod line_wrapper;
 mod render_line;
+#[cfg(all(test, feature = "syntax-highlighting"))]
+mod stateful_syntax_tests;
 pub mod status_line;
 #[cfg(feature = "syntax-highlighting")]
 pub mod syntax_higlighting;
