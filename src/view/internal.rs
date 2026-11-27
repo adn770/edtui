@@ -1,13 +1,13 @@
 //! A collection of internal datatypes for rendering.
 //!
 //! TODO: Refactor.
-#[cfg(feature = "syntax-highlighting")]
-use crate::SyntaxHighlighter;
 use crate::{
     helper::{char_width, span_width, split_str_at},
     state::highlight::Highlight,
     state::selection::Selection,
 };
+#[cfg(feature = "syntax-highlighting")]
+use crate::{Lines, SyntaxHighlighter};
 use jagged::Index2;
 use ratatui_core::{style::Style, text::Span};
 
@@ -252,17 +252,16 @@ pub(crate) fn line_into_spans_with_selections<'a>(
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "syntax-highlighting")]
 pub(crate) fn line_into_highlighted_spans_with_selections<'a>(
-    line: &[char],
     selections: &[&Option<Selection>],
     highlights: &[Highlight],
     syntax_highligher: &SyntaxHighlighter,
+    lines: &Lines,
     row_index: usize,
     col_skips: usize,
     base_style: &Style,
     selection_style: &Style,
 ) -> Vec<Span<'a>> {
-    let line: String = line.iter().collect();
-    let mut internal_spans = syntax_highligher.highlight_line(&line, base_style);
+    let mut internal_spans = syntax_highligher.highlight_line(lines, row_index, base_style);
 
     // Apply custom highlights first
     for highlight in highlights.iter().filter(|h| h.contains_row(row_index)) {
