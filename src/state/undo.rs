@@ -30,6 +30,11 @@ impl Stack {
         }
     }
 
+    /// Drops every stored step.
+    pub(crate) fn clear(&mut self) {
+        self.inner.clear();
+    }
+
     fn len(&mut self) -> usize {
         self.inner.len()
     }
@@ -46,7 +51,13 @@ pub(crate) struct UndoState {
 }
 
 impl EditorState {
+    /// Records the current state as an undo step.
+    ///
+    /// A new undo step starts a new branch of history, so the redo steps
+    /// left by earlier undos are dropped, as in vim. `undo` and `redo` push
+    /// onto the opposite stack themselves and must not call this.
     pub(crate) fn capture(&mut self) {
+        self.redo.clear();
         let editor_state = UndoState {
             lines: self.lines.clone(),
             cursor: self.cursor,
@@ -76,5 +87,143 @@ impl EditorState {
             self.cursor = prev.cursor;
             self.undo.push(current);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::actions::{Execute, RemoveChar};
+    use crate::events::KeyInput;
+    use crate::{EditorEventHandler, EditorState, Index2, Lines};
+    use crossterm::event::KeyCode;
+
+    fn state(text: &str) -> EditorState {
+        EditorState::new(Lines::from(text))
+    }
+
+    fn remove_at(state: &mut EditorState, col: usize) {
+        state.cursor = Index2::new(0, col);
+        RemoveChar(1).execute(state);
+    }
+
+    fn key(handler: &mut EditorEventHandler, state: &mut EditorState, code: KeyCode) {
+        handler.on_key_event(KeyInput::new(code), state);
+    }
+
+    #[test]
+    fn ac1_redo_after_new_edit_changes_nothing() {
+        let mut s = state("abcd");
+        remove_at(&mut s, 0);
+        s.undo();
+        remove_at(&mut s, 2);
+        let (lines, cursor) = (s.lines.clone(), s.cursor);
+        s.redo();
+        assert_eq!(s.lines, lines);
+        assert_eq!(s.cursor, cursor);
+    }
+
+    #[test]
+    fn ac2_new_edit_survives_redo() {
+        let mut s = state("abcd");
+        remove_at(&mut s, 0);
+        s.undo();
+        remove_at(&mut s, 2);
+        assert_eq!(s.lines, Lines::from("abd"));
+        s.redo();
+        assert_eq!(s.lines, Lines::from("abd"));
+    }
+
+    #[test]
+    fn ac3_all_pending_redo_steps_are_cleared() {
+        let mut s = state("abcdef");
+        for _ in 0..3 {
+            remove_at(&mut s, 0);
+        }
+        for _ in 0..3 {
+            s.undo();
+        }
+        assert_eq!(s.lines, Lines::from("abcdef"));
+        remove_at(&mut s, 3);
+        let (lines, cursor) = (s.lines.clone(), s.cursor);
+        assert_eq!(lines, Lines::from("abcef"));
+        for _ in 0..5 {
+            s.redo();
+            assert_eq!(s.lines, lines);
+            assert_eq!(s.cursor, cursor);
+        }
+    }
+
+    #[test]
+    fn ac4_undo_then_redo_restores_the_undone_state() {
+        let mut s = state("abcd");
+        remove_at(&mut s, 0);
+        let (edited, cursor) = (s.lines.clone(), s.cursor);
+        s.undo();
+        assert_eq!(s.lines, Lines::from("abcd"));
+        s.redo();
+        assert_eq!(s.lines, edited);
+        assert_eq!(s.cursor, cursor);
+    }
+
+    #[test]
+    fn ac4_several_undos_then_as_many_redos_return_to_start() {
+        let mut s = state("abcdef");
+        for _ in 0..3 {
+            remove_at(&mut s, 0);
+        }
+        let end = s.lines.clone();
+        for _ in 0..3 {
+            s.undo();
+        }
+        assert_eq!(s.lines, Lines::from("abcdef"));
+        for _ in 0..3 {
+            s.redo();
+        }
+        assert_eq!(s.lines, end);
+        assert_eq!(s.lines, Lines::from("def"));
+    }
+
+    #[test]
+    fn ac5_undo_history_survives_the_clearing() {
+        let mut s = state("abcd");
+        remove_at(&mut s, 0);
+        s.undo();
+        remove_at(&mut s, 2);
+        assert_eq!(s.lines, Lines::from("abd"));
+        s.undo();
+        assert_eq!(s.lines, Lines::from("abcd"));
+    }
+
+    #[test]
+    fn ac6_vim_x_then_undo_then_x_clears_redo() {
+        let mut handler = EditorEventHandler::vim_mode();
+        let mut s = state("one");
+        key(&mut handler, &mut s, KeyCode::Char('x'));
+        assert_eq!(s.lines, Lines::from("ne"));
+        key(&mut handler, &mut s, KeyCode::Char('u'));
+        assert_eq!(s.lines, Lines::from("one"));
+        key(&mut handler, &mut s, KeyCode::Char('l'));
+        key(&mut handler, &mut s, KeyCode::Char('l'));
+        key(&mut handler, &mut s, KeyCode::Char('x'));
+        assert_eq!(s.lines, Lines::from("on"));
+        s.redo();
+        assert_eq!(s.lines, Lines::from("on"));
+    }
+
+    #[test]
+    fn ac6_vim_insert_session_after_undo_clears_redo() {
+        let mut handler = EditorEventHandler::vim_mode();
+        let mut s = state("one");
+        key(&mut handler, &mut s, KeyCode::Char('x'));
+        s.undo();
+        assert_eq!(s.lines, Lines::from("one"));
+        handler.on_key_event(KeyInput::shift('A'), &mut s);
+        key(&mut handler, &mut s, KeyCode::Char('Z'));
+        key(&mut handler, &mut s, KeyCode::Esc);
+        assert_eq!(s.lines, Lines::from("oneZ"));
+        s.redo();
+        assert_eq!(s.lines, Lines::from("oneZ"));
+        key(&mut handler, &mut s, KeyCode::Char('u'));
+        assert_eq!(s.lines, Lines::from("one"));
     }
 }
