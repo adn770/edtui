@@ -1,15 +1,19 @@
 use super::internal::InternalSpan;
 use crate::syntect::{
     easy::HighlightLines,
-    highlighting::{Theme, ThemeSet},
-    parsing::{SyntaxReference, SyntaxSet},
+    highlighting::{HighlightState, Theme, ThemeSet},
+    parsing::{ParseState, SyntaxReference, SyntaxSet},
 };
 use crate::view::syntax_higlighting::SyntaxHighlighterError::{ExtensionNotFound, ThemeNotFound};
+use crate::Lines;
+use jagged::index::RowIndex;
 use once_cell::sync::Lazy;
 use ratatui_core::style::{Color, Style};
+use std::collections::hash_map::DefaultHasher;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
-use std::sync::Arc;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use syntect::dumps::from_binary;
 
 pub static SYNTAX_SET: Lazy<Arc<SyntaxSet>> =
@@ -21,11 +25,59 @@ fn load_default_themes() -> ThemeSet {
 }
 
 /// Syntax highlighter settings including theme and syntax.
+///
+/// Highlighting is stateful: the parser state carries from one line to the next, so lines
+/// inside a block comment or a multi-line string are coloured as such. The highlighter caches
+/// the state and colours of every line it has highlighted. On each render it finds the first
+/// line whose text changed, drops the cache from there, and highlights only as far as the
+/// bottom of the view.
+///
+/// # Sharing the cache
+///
+/// Clones of a highlighter share one cache. The cache is not keyed by buffer: a highlighter (or
+/// its clones) used alternately for two different buffers still colours each correctly, but
+/// highlights the view again on every switch, because each buffer invalidates the other's
+/// lines. Use one highlighter per buffer, created separately rather than cloned, so that each
+/// keeps its cache. Changing the theme or the grammar ([`Self::custom_theme`],
+/// [`Self::custom_syntax_ref`], [`Self::theme`]) gives a highlighter with a new, empty cache.
+#[derive(Clone)]
 pub struct SyntaxHighlighter {
     theme: Theme,
     theme_set: Arc<ThemeSet>,
     syntax_ref: SyntaxReference,
     syntax_set: Arc<SyntaxSet>,
+    cache: Arc<Mutex<LineCache>>,
+}
+
+/// The highlighted lines of a buffer, from its first line on, in order.
+#[derive(Default)]
+struct LineCache {
+    lines: Vec<CachedLine>,
+    /// Lines highlighted through this cache so far, cumulative.
+    #[cfg(test)]
+    highlighted: usize,
+}
+
+struct CachedLine {
+    /// Hash of the line's text, to find the first changed line.
+    hash: u64,
+    /// The colour and text of each piece, or `None` if syntect failed on the line.
+    pieces: Option<Vec<(Color, String)>>,
+    /// The state after the line, where the next line starts.
+    end: LineState,
+}
+
+/// The syntect state between two lines.
+#[derive(Clone)]
+struct LineState {
+    highlight: HighlightState,
+    parse: ParseState,
+}
+
+fn hash_line(line: &[char]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    line.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[derive(Debug)]
@@ -64,12 +116,7 @@ impl SyntaxHighlighter {
             None => return Err(ExtensionNotFound(extension)),
         };
 
-        Ok(Self {
-            theme,
-            theme_set,
-            syntax_ref,
-            syntax_set,
-        })
+        Ok(Self::with_sets(theme, theme_set, syntax_ref, syntax_set))
     }
 
     /// Creates a new [`SyntaxHighlighter`] with a given custom given Theme and SyntaxReference
@@ -104,22 +151,35 @@ impl SyntaxHighlighter {
             theme_set,
             syntax_ref,
             syntax_set,
+            cache: Arc::default(),
         }
     }
 
     /// Set a custom theme. If you would like to use a predefined
     /// theme use [`theme_by_name`].
+    ///
+    /// The returned highlighter has a new, empty cache, not shared with `self` or its clones,
+    /// whose cached colours belong to the previous theme.
     #[must_use]
     pub fn custom_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
-        self
+        self.with_new_cache()
     }
 
-    /// Set a custom theme. If you would like to use a predefined
-    /// theme use [`theme_by_name`].
+    /// Set a custom syntax, the grammar used to parse the text.
+    ///
+    /// The returned highlighter has a new, empty cache, not shared with `self` or its clones,
+    /// whose cached states belong to the previous grammar.
     #[must_use]
     pub fn custom_syntax_ref(mut self, syntax_ref: SyntaxReference) -> Self {
         self.syntax_ref = syntax_ref;
+        self.with_new_cache()
+    }
+
+    /// Detaches the highlighter from the cache it shares with its clones, whose colours were
+    /// computed with another theme or grammar.
+    fn with_new_cache(mut self) -> Self {
+        self.cache = Arc::default();
         self
     }
 
@@ -169,6 +229,8 @@ impl SyntaxHighlighter {
     /// "`two-dark`"
     /// "`visual-studio-dark`"
     /// "`zenburn`"
+    ///
+    /// The returned highlighter has a new, empty cache, not shared with `self` or its clones.
     pub fn theme(mut self, theme: &'_ str) -> Result<Self, SyntaxHighlighterError<'_>> {
         let theme = match self.theme_set.themes.get(theme) {
             Some(v) => v.clone(),
@@ -177,10 +239,11 @@ impl SyntaxHighlighter {
 
         self.theme = theme;
 
-        Ok(self)
+        Ok(self.with_new_cache())
     }
 
-    /// Set the active extension for syntax highlighting, e.g. "json".
+    /// Set the active extension for syntax highlighting, e.g. "json". The returned highlighter
+    /// has a new, empty cache, not shared with `self` or its clones.
     pub(crate) fn extension(
         mut self,
         extension: &'_ str,
@@ -192,31 +255,118 @@ impl SyntaxHighlighter {
 
         self.syntax_ref = syntax_ref;
 
-        Ok(self)
+        Ok(self.with_new_cache())
     }
 
-    pub(super) fn highlight_line(&self, line: &str, base_style: &Style) -> Vec<InternalSpan> {
-        // Highlight lines
-        let mut highlight_lines = HighlightLines::new(&self.syntax_ref, &self.theme);
-        let mut spans = Vec::new();
+    /// Number of lines highlighted so far through this highlighter's cache, which its clones
+    /// share. Test-only.
+    #[cfg(test)]
+    pub(crate) fn highlighted_line_count(&self) -> usize {
+        self.lock_cache().highlighted
+    }
 
-        if let Ok(highlighted_line) = highlight_lines.highlight_line(line, &self.syntax_set) {
-            // Convert the highlighted lines into spans
-            for &(style, text) in &highlighted_line {
-                spans.push(InternalSpan::new(
-                    text.to_string(),
-                    &Style::default().fg(Color::Rgb(
-                        style.foreground.r,
-                        style.foreground.g,
-                        style.foreground.b,
-                    )),
-                ));
+    fn lock_cache(&self) -> MutexGuard<'_, LineCache> {
+        // The cache holds no invariant a panic could break halfway, so a poisoned lock is safe.
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drops the cached lines from the first one whose text differs from `lines`. Called once
+    /// per render, before [`Self::highlight_line`].
+    pub(super) fn invalidate_changed(&self, lines: &Lines) {
+        let mut cache = self.lock_cache();
+        let unchanged = cache
+            .lines
+            .iter()
+            .zip(lines.iter_row())
+            .take_while(|(cached, line)| cached.hash == hash_line(line))
+            .count();
+        cache.lines.truncate(unchanged);
+    }
+
+    /// Highlights line `row` of `lines`, continuing from the cached state of the line above.
+    /// Lines between the end of the cache and `row` are highlighted on the way and cached.
+    pub(super) fn highlight_line(
+        &self,
+        lines: &Lines,
+        row: usize,
+        base_style: &Style,
+    ) -> Vec<InternalSpan> {
+        let mut cache = self.lock_cache();
+        while cache.lines.len() <= row {
+            let Some(line) = lines.get(RowIndex::new(cache.lines.len())) else {
+                break;
+            };
+            let first_state;
+            let start = match cache.lines.last() {
+                Some(cached) => &cached.end,
+                None => {
+                    first_state = self.first_line_state();
+                    &first_state
+                }
+            };
+            let cached = self.highlight_from(start, line);
+            cache.lines.push(cached);
+            #[cfg(test)]
+            {
+                cache.highlighted += 1;
             }
-        } else {
-            spans.push(InternalSpan::new(line.to_string(), base_style));
         }
 
-        spans
+        if let Some(pieces) = cache.lines.get(row).and_then(|c| c.pieces.as_ref()) {
+            return pieces
+                .iter()
+                .map(|(color, text)| InternalSpan::new(text.clone(), &Style::default().fg(*color)))
+                .collect();
+        }
+        let text: String = lines
+            .get(RowIndex::new(row))
+            .map(|line| line.iter().collect())
+            .unwrap_or_default();
+        vec![InternalSpan::new(text, base_style)]
+    }
+
+    /// The state at the start of the first line of a buffer.
+    fn first_line_state(&self) -> LineState {
+        let (highlight, parse) = HighlightLines::new(&self.syntax_ref, &self.theme).state();
+        LineState { highlight, parse }
+    }
+
+    /// Highlights one line from the state `start` left by the line above.
+    fn highlight_from(&self, start: &LineState, line: &[char]) -> CachedLine {
+        let LineState { highlight, parse } = start.clone();
+        let mut highlighter = HighlightLines::from_state(&self.theme, highlight, parse);
+        // The grammars of syntect's "newlines" sets, edtui's default among them, expect each line
+        // with its terminator: without it a `//` or `#` comment would run on into the next line.
+        let mut text: String = line.iter().collect();
+        text.push('\n');
+        let pieces = highlighter
+            .highlight_line(&text, &self.syntax_set)
+            .ok()
+            .map(|ranges| {
+                ranges
+                    .into_iter()
+                    .map(|(style, piece)| {
+                        let fg = style.foreground;
+                        (
+                            Color::Rgb(fg.r, fg.g, fg.b),
+                            piece.trim_end_matches('\n').to_string(),
+                        )
+                    })
+                    .filter(|(_, piece)| !piece.is_empty())
+                    .collect()
+            });
+        // A line syntect fails on leaves the state as it was, so the lines below still parse.
+        let end = if pieces.is_some() {
+            let (highlight, parse) = highlighter.state();
+            LineState { highlight, parse }
+        } else {
+            start.clone()
+        };
+        CachedLine {
+            hash: hash_line(line),
+            pieces,
+            end,
+        }
     }
 }
 

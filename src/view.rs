@@ -3,6 +3,8 @@ mod internal;
 mod layered_highlight_tests;
 pub(crate) mod line_wrapper;
 mod render_line;
+#[cfg(all(test, feature = "syntax-highlighting"))]
+mod stateful_syntax_tests;
 pub mod status_line;
 #[cfg(feature = "syntax-highlighting")]
 pub mod syntax_higlighting;
@@ -12,6 +14,8 @@ use render_line::RenderLine;
 #[cfg(feature = "syntax-highlighting")]
 use syntax_higlighting::SyntaxHighlighter;
 
+#[cfg(feature = "syntax-highlighting")]
+use crate::Lines;
 use crate::{
     helper::{display_cell, drawn_char_count, max_col, rect_indent_y},
     state::{highlight::Highlight, selection::Selection, EditorState},
@@ -339,6 +343,11 @@ impl Widget for EditorView<'_, '_> {
         let line_numbers_enabled = line_numbers != LineNumbers::None;
         let is_relative = line_numbers == LineNumbers::Relative;
 
+        #[cfg(feature = "syntax-highlighting")]
+        if let Some(syntax) = &self.syntax_highlighter {
+            syntax.invalidate_changed(lines);
+        }
+
         let row_index = offset_y;
         for (row_index, line) in (offset_y..).zip(lines.iter_row().skip(row_index)) {
             if content_area.height == 0 {
@@ -356,6 +365,8 @@ impl Widget for EditorView<'_, '_> {
                 &self.theme.selection_style,
                 #[cfg(feature = "syntax-highlighting")]
                 self.syntax_highlighter.as_ref(),
+                #[cfg(feature = "syntax-highlighting")]
+                lines,
             );
             let spans = spans_to_display(spans, tab_width, offset_x);
 
@@ -473,14 +484,15 @@ fn generate_spans<'a>(
     base_style: &Style,
     selection_style: &Style,
     #[cfg(feature = "syntax-highlighting")] syntax_highlighter: Option<&SyntaxHighlighter>,
+    #[cfg(feature = "syntax-highlighting")] lines: &Lines,
 ) -> Vec<Span<'a>> {
     #[cfg(feature = "syntax-highlighting")]
     if let Some(syntax) = syntax_highlighter {
         return line_into_highlighted_spans_with_selections(
-            line,
             selections,
             highlights,
             syntax,
+            lines,
             row_index,
             base_style,
             selection_style,
