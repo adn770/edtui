@@ -4,15 +4,26 @@ use jagged::index::RowIndex;
 
 use crate::{Index2, Lines};
 
+/// A selected range of text, as made by visual mode or set by a program through
+/// [`EditorState::selection`](crate::EditorState::selection).
+///
+/// Both ends are inclusive. `start` may lie after `end` (a backward selection); it then
+/// selects the same text as the forward one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
+    /// The position where the selection began.
     pub start: Index2,
+    /// The position where the selection ends, included in the selection.
     pub end: Index2,
+    /// Whether the selection covers whole rows (visual line mode).
     pub line_mode: bool,
+    /// In line mode, the position the selection was started from, kept while the rows
+    /// are extended.
     pub anchor: Option<Index2>,
 }
 
 impl Selection {
+    /// Creates a character-wise selection from `start` to `end`, both included.
     #[must_use]
     pub fn new(start: Index2, end: Index2) -> Self {
         Self {
@@ -23,12 +34,14 @@ impl Selection {
         }
     }
 
+    /// Turns the selection into a line-mode selection anchored at its start.
     pub fn line_mode(mut self) -> Self {
         self.line_mode = true;
         self.anchor = Some(self.start);
         self
     }
 
+    /// Returns whether the position is inside the selection.
     #[must_use]
     pub fn contains(&self, pos: &Index2) -> bool {
         if self.line_mode {
@@ -54,6 +67,7 @@ impl Selection {
         }
     }
 
+    /// Returns whether the row lies between the rows of the selection's two ends.
     #[must_use]
     pub fn contains_row(&self, row_index: usize) -> bool {
         let (start_row, end_row) = if self.start.row < self.end.row {
@@ -65,6 +79,7 @@ impl Selection {
         row_index >= start_row && row_index <= end_row
     }
 
+    /// Returns the first selected position, whichever direction the selection was made in.
     #[must_use]
     pub fn start(&self) -> Index2 {
         if self.is_reversed() {
@@ -73,6 +88,7 @@ impl Selection {
         self.start
     }
 
+    /// Returns the last selected position, whichever direction the selection was made in.
     #[must_use]
     pub fn end(&self) -> Index2 {
         if self.is_reversed() {
