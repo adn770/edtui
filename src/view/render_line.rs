@@ -5,9 +5,9 @@ use ratatui_core::{
     widgets::Widget,
 };
 
-use crate::helper::{rect_indent_y, replace_tabs_in_span};
+use crate::{helper::rect_indent_y, Index2};
 
-use super::internal::{find_position_in_spans, find_position_in_wrapped_spans};
+use super::internal::find_position_in_wrapped_spans;
 
 /// An internal data type that represents a line for rendering.
 /// A vector of spans represents a line. Wrapped lines consist
@@ -25,19 +25,23 @@ impl RenderLine<'_> {
         }
     }
 
-    /// Transforms from data coordinate to screen coordinate.
-    pub(super) fn data_coordinate_to_screen_coordinate(
+    /// Transforms the cursor's place in the line to its screen position: `cursor_x` is the
+    /// screen column where the cursor's character starts and `drawn_chars` the number of
+    /// characters drawn before it, both from the start of the line, with the first `offset_x`
+    /// columns scrolled out of view. A single line needs only the column; a wrapped line
+    /// needs the count (see [`crate::helper::drawn_char_count`]).
+    pub(super) fn screen_position(
         &self,
-        data_col: usize,
+        cursor_x: usize,
+        drawn_chars: usize,
+        offset_x: usize,
         area: Rect,
-        tab_width: usize,
     ) -> Position {
         let index2 = match self {
             RenderLine::Wrapped(lines) => {
-                find_position_in_wrapped_spans(lines, data_col, area.width as usize, tab_width)
+                find_position_in_wrapped_spans(lines, drawn_chars, area.width as usize)
             }
-
-            RenderLine::Single(line) => find_position_in_spans(line, data_col, tab_width),
+            RenderLine::Single(_) => Index2::new(0, cursor_x.saturating_sub(offset_x)),
         };
 
         Position::new(
@@ -46,7 +50,7 @@ impl RenderLine<'_> {
         )
     }
 
-    pub(super) fn render(self, mut area: Rect, buf: &mut Buffer, tab_width: usize) {
+    pub(super) fn render(self, mut area: Rect, buf: &mut Buffer) {
         match self {
             RenderLine::Wrapped(lines) => {
                 for line in lines {
@@ -54,19 +58,15 @@ impl RenderLine<'_> {
                         break;
                     }
 
-                    render_line(area, buf, line, tab_width);
+                    render_line(area, buf, line);
                     area = rect_indent_y(area, 1);
                 }
             }
-            RenderLine::Single(line) => render_line(area, buf, line, tab_width),
+            RenderLine::Single(line) => render_line(area, buf, line),
         }
     }
 }
 
-fn render_line(area: Rect, buf: &mut Buffer, mut line: Vec<Span>, tab_width: usize) {
-    for span in &mut line {
-        replace_tabs_in_span(span, tab_width);
-    }
-
+fn render_line(area: Rect, buf: &mut Buffer, line: Vec<Span>) {
     Line::from(line).render(area, buf);
 }

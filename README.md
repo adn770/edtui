@@ -59,7 +59,7 @@ let event_handler = EditorEventHandler::new(key_handler);
 | ------------------------------------------------ | ------------------------------------------------------------ |
 | `.theme(EditorTheme)`                            | Sets the editor theme (see [Theming](#theming)).             |
 | `.wrap(bool)`                                    | Enables line wrapping.                                       |
-| `.tab_width(usize)`                              | Number of spaces used to render a tab.                       |
+| `.tab_width(usize)`                              | Columns between tab stops.                                   |
 | `.free_hscroll(bool)`                            | Keeps the horizontal offset instead of following the cursor. |
 | `.line_numbers(LineNumbers)`                     | Shows absolute or relative line numbers.                     |
 | `.single_line(bool)`                             | Restricts the editor to a single line.                       |
