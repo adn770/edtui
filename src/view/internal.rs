@@ -363,6 +363,7 @@ fn spans_width(spans: &[Span], tab_width: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui_core::style::{Color, Modifier};
 
     #[test]
     fn test_internal_line_into_spans() {
@@ -381,6 +382,39 @@ mod tests {
         // then span is split into highlighted spans
         assert_eq!(spans[0], Span::styled("Hel", hightlighted));
         assert_eq!(spans[1], Span::styled("lo", base));
+    }
+
+    #[test]
+    fn ac5_highlight_span_is_base_style_patched_with_range_style() {
+        // given a base style and a range that sets only a background
+        let base = Style::default()
+            .fg(Color::White)
+            .bg(Color::Black)
+            .add_modifier(Modifier::BOLD);
+        let range_style = Style::default().bg(Color::Green);
+        let highlight = Highlight::new(Index2::new(0, 1), Index2::new(0, 3), range_style);
+        let line = "Hello".chars().collect::<Vec<char>>();
+
+        // when the line is turned into spans without a syntax highlighter
+        let spans = line_into_spans_with_selections(
+            &line,
+            &[],
+            &[highlight],
+            0,
+            0,
+            &base,
+            &Style::default(),
+        );
+
+        // then the covered span carries the base style with the range patched over it
+        assert_eq!(
+            spans,
+            vec![
+                Span::styled("H", base),
+                Span::styled("ell", base.patch(range_style)),
+                Span::styled("o", base),
+            ]
+        );
     }
 
     #[test]
