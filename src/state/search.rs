@@ -16,7 +16,7 @@ pub(crate) struct SearchState {
 
 impl SearchState {
     pub(crate) fn len(&self) -> usize {
-        self.pattern.len()
+        self.pattern.chars().count()
     }
 
     pub(crate) fn start(&mut self, start_cursor: Index2) {
@@ -29,12 +29,17 @@ impl SearchState {
         self.matches.clear();
     }
 
+    /// Finds every match of the pattern in `lines`, with smartcase: a pattern
+    /// containing an upper-case character matches exactly, any other pattern
+    /// matches regardless of case.
     pub(crate) fn trigger_search(&mut self, lines: &Lines) {
         let pattern: Vec<char> = self.pattern.chars().collect();
-        self.matches = lines
-            .match_indices(&pattern)
-            .map(|(_, index)| index)
-            .collect();
+        let chars_match = if pattern.iter().any(|ch| ch.is_uppercase()) {
+            exact_eq
+        } else {
+            caseless_eq
+        };
+        self.matches = find_matches(lines, &pattern, chars_match);
     }
 
     pub(crate) fn push_char(&mut self, ch: char) {
@@ -91,6 +96,50 @@ impl SearchState {
 
         self.selected_index = Some(new_selected);
         self.matches.get(new_selected)
+    }
+}
+
+/// Positions of the disjoint matches of `pattern` in `lines`, row by row and
+/// left to right; a match never spans a line break.
+fn find_matches(
+    lines: &Lines,
+    pattern: &[char],
+    chars_match: fn(char, char) -> bool,
+) -> Vec<Index2> {
+    let mut matches = Vec::new();
+    if pattern.is_empty() {
+        return matches;
+    }
+    for (row, line) in lines.iter_row().enumerate() {
+        let mut col = 0;
+        while let Some(window) = line.get(col..col + pattern.len()) {
+            if window.iter().zip(pattern).all(|(&a, &b)| chars_match(a, b)) {
+                matches.push(Index2::new(row, col));
+                col += pattern.len();
+            } else {
+                col += 1;
+            }
+        }
+    }
+    matches
+}
+
+fn exact_eq(a: char, b: char) -> bool {
+    a == b
+}
+
+/// Equal characters match, and so do characters whose lower-case forms are
+/// the same single character; forms that change length are not expanded, so
+/// a match always has the pattern's length.
+fn caseless_eq(a: char, b: char) -> bool {
+    a == b || matches!((single_lowercase(a), single_lowercase(b)), (Some(a), Some(b)) if a == b)
+}
+
+fn single_lowercase(ch: char) -> Option<char> {
+    let mut lower = ch.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(lower), None) => Some(lower),
+        _ => None,
     }
 }
 
