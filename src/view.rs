@@ -11,14 +11,14 @@ use render_line::RenderLine;
 use syntax_higlighting::{LineHighlighter, SyntaxHighlighter};
 
 use crate::{
-    helper::{max_col, rect_indent_y},
+    helper::{display_cell, drawn_char_count, max_col, rect_indent_y},
     state::{highlight::Highlight, selection::Selection, EditorState},
     EditorMode, Index2,
 };
 
 #[cfg(feature = "syntax-highlighting")]
 use internal::line_into_highlighted_spans_with_selections;
-use internal::line_into_spans_with_selections;
+use internal::{line_into_spans_with_selections, spans_to_display};
 use jagged::index::RowIndex;
 use line_wrapper::LineWrapper;
 use ratatui_core::{
@@ -182,7 +182,8 @@ impl<'a, 'b> EditorView<'a, 'b> {
         self.state.view.wrap
     }
 
-    /// Sets the number of spaces used for rendering tabs.
+    /// Sets the distance in columns between tab stops: a tab advances to the next multiple
+    /// of `tab_width` columns from the start of the line.
     #[must_use]
     pub fn tab_width(self, tab_width: usize) -> Self {
         self.state.view.tab_width = tab_width;
@@ -351,7 +352,6 @@ impl Widget for EditorView<'_, '_> {
                 break;
             }
 
-            let col_skips = offset_x;
             num_rendered_rows += 1;
 
             let spans = generate_spans(
@@ -359,15 +359,16 @@ impl Widget for EditorView<'_, '_> {
                 &selections,
                 &self.state.highlights,
                 row_index,
-                col_skips,
                 &self.theme.base,
                 &self.theme.selection_style,
                 #[cfg(feature = "syntax-highlighting")]
                 line_highlighter.as_mut(),
             );
+            let spans = spans_to_display(spans, tab_width, offset_x);
 
             let render_line = if wrap_lines {
-                RenderLine::Wrapped(LineWrapper::wrap_spans(spans, width, tab_width))
+                let rows = LineWrapper::wrap_line(line, width, tab_width);
+                RenderLine::Wrapped(LineWrapper::wrap_rows(spans, &rows))
             } else {
                 RenderLine::Single(spans)
             };
@@ -422,20 +423,19 @@ impl Widget for EditorView<'_, '_> {
 
             // Determine the cursor position.
             if row_index == cursor.row {
-                let position = render_line.data_coordinate_to_screen_coordinate(
-                    cursor.col.saturating_sub(offset_x),
-                    content_area,
-                    tab_width,
-                );
+                let (cursor_x, _) = display_cell(line, cursor.col, tab_width);
+                let drawn_chars = drawn_char_count(line, cursor.col, tab_width);
+                let position =
+                    render_line.screen_position(cursor_x, drawn_chars, offset_x, content_area);
                 let outside =
-                    free_hscroll && (cursor.col < offset_x || position.x >= content_area.right());
+                    free_hscroll && (cursor_x < offset_x || position.x >= content_area.right());
                 cursor_position = Some((!outside).then_some(position));
             }
 
             // Render the current line.
             content_area = {
                 let num_lines = render_line.num_lines();
-                render_line.render(content_area, buf, tab_width);
+                render_line.render(content_area, buf);
                 rect_indent_y(content_area, num_lines)
             };
         }
@@ -477,7 +477,6 @@ fn generate_spans<'a>(
     selections: &[&Option<Selection>],
     highlights: &[Highlight],
     row_index: usize,
-    col_skips: usize,
     base_style: &Style,
     selection_style: &Style,
     #[cfg(feature = "syntax-highlighting")] line_highlighter: Option<&mut LineHighlighter>,
@@ -490,7 +489,6 @@ fn generate_spans<'a>(
             highlights,
             line_highlighter,
             row_index,
-            col_skips,
             selection_style,
         );
     }
@@ -499,7 +497,6 @@ fn generate_spans<'a>(
         selections,
         highlights,
         row_index,
-        col_skips,
         base_style,
         selection_style,
     )
