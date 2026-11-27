@@ -1,4 +1,6 @@
 mod internal;
+#[cfg(test)]
+mod layered_highlight_tests;
 pub(crate) mod line_wrapper;
 mod render_line;
 pub mod status_line;

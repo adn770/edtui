@@ -1,6 +1,10 @@
 Unreleased
 ==========
 
+- feat: layer highlight ranges over the style underneath (`Style::patch`), so a range that sets
+  only a background or an underline keeps the syntax colours; overlapping ranges layer in the
+  order given
+
 Released
 --------
 

@@ -194,6 +194,8 @@ impl EditorState {
     }
 
     /// Add a custom highlight range.
+    ///
+    /// A range's style is layered over the style underneath; see [`Highlight::style`].
     pub fn add_highlight(&mut self, highlight: Highlight) {
         self.highlights.push(highlight);
     }
@@ -204,6 +206,8 @@ impl EditorState {
     }
 
     /// Set all highlights, replacing any existing ones.
+    ///
+    /// A range's style is layered over the style underneath; see [`Highlight::style`].
     pub fn set_highlights(&mut self, highlights: Vec<Highlight>) {
         self.highlights = highlights;
     }
