@@ -170,9 +170,10 @@ pub struct ChangeSelection;
 impl Execute for ChangeSelection {
     fn execute(&mut self, state: &mut EditorState) {
         if let Some(selection) = state.selection.take() {
-            state.capture();
-            let deleted = delete_selection(state, &selection);
-            state.clip.set_text(deleted.into());
+            state.record_edit(|state| {
+                let deleted = delete_selection(state, &selection);
+                state.clip.set_text(deleted.into());
+            });
         }
     }
 

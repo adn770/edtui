@@ -153,9 +153,10 @@ impl Execute for DeleteInnerWord {
     fn execute(&mut self, state: &mut EditorState) {
         SelectInnerWord.execute(state);
         if let Some(selection) = state.selection.take() {
-            state.capture();
-            let deleted = delete_selection(state, &selection);
-            state.clip.set_text(deleted.into());
+            state.record_edit(|state| {
+                let deleted = delete_selection(state, &selection);
+                state.clip.set_text(deleted.into());
+            });
         }
         state.mode = EditorMode::Normal;
     }
@@ -188,9 +189,10 @@ impl Execute for DeleteInnerBigWord {
     fn execute(&mut self, state: &mut EditorState) {
         SelectInnerBigWord.execute(state);
         if let Some(selection) = state.selection.take() {
-            state.capture();
-            let deleted = delete_selection(state, &selection);
-            state.clip.set_text(deleted.into());
+            state.record_edit(|state| {
+                let deleted = delete_selection(state, &selection);
+                state.clip.set_text(deleted.into());
+            });
         }
         state.mode = EditorMode::Normal;
     }
@@ -215,9 +217,10 @@ impl Execute for DeleteInnerBetween {
     fn execute(&mut self, state: &mut EditorState) {
         SelectInnerBetween::new(self.opening, self.closing).execute(state);
         if let Some(selection) = state.selection.take() {
-            state.capture();
-            let deleted = delete_selection(state, &selection);
-            state.clip.set_text(deleted.into());
+            state.record_edit(|state| {
+                let deleted = delete_selection(state, &selection);
+                state.clip.set_text(deleted.into());
+            });
         }
         state.mode = EditorMode::Normal;
     }

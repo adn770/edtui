@@ -18,7 +18,9 @@ impl Execute for InsertChar {
         if state.view.single_line && matches!(self.0, '\n' | '\r') {
             return;
         }
-        insert_char(&mut state.lines, &mut state.cursor, self.0, false);
+        if insert_char(&mut state.lines, &mut state.cursor, self.0, false) {
+            state.mark_changed();
+        }
 
         // Capture insert session for the dot-repeat command
         if let Some(buffer) = &mut state.insert_recording {
@@ -44,9 +46,11 @@ impl Execute for LineBreak {
         }
         if state.lines.is_empty() {
             state.lines.push(Vec::new());
+            state.mark_changed();
         }
         for _ in 0..self.0 {
             line_break(&mut state.lines, &mut state.cursor);
+            state.mark_changed();
         }
     }
 
@@ -66,18 +70,19 @@ impl Execute for AppendNewline {
         if state.view.single_line {
             return;
         }
-        state.capture();
-        state.cursor.col = 0;
-        for _ in 0..self.0 {
-            if !state.lines.is_empty() {
-                state.cursor.row += 1;
+        state.record_edit(|state| {
+            state.cursor.col = 0;
+            for _ in 0..self.0 {
+                if !state.lines.is_empty() {
+                    state.cursor.row += 1;
+                }
+                if state.cursor.row < state.lines.len() {
+                    state.lines.insert(RowIndex::new(state.cursor.row), vec![]);
+                } else {
+                    state.lines.push(vec![]);
+                }
             }
-            if state.cursor.row < state.lines.len() {
-                state.lines.insert(RowIndex::new(state.cursor.row), vec![]);
-            } else {
-                state.lines.push(vec![]);
-            }
-        }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -99,6 +104,7 @@ impl Execute for InsertNewline {
         state.cursor.col = 0;
         for _ in 0..self.0 {
             state.lines.insert(RowIndex::new(state.cursor.row), vec![]);
+            state.mark_changed();
         }
     }
 
@@ -116,6 +122,7 @@ impl Execute for PushLine<'_> {
     fn execute(&mut self, state: &mut EditorState) {
         let chars: Vec<char> = self.0.chars().collect();
         state.lines.push(chars);
+        state.mark_changed();
     }
 }
 

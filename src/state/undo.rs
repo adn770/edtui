@@ -23,6 +23,11 @@ impl Stack {
         self.inner.pop()
     }
 
+    /// Returns the text of the latest step, if any.
+    pub(crate) fn last_lines(&self) -> Option<&Lines> {
+        self.inner.last().map(|step| &step.lines)
+    }
+
     pub(crate) fn push(&mut self, value: UndoState) {
         self.inner.push(value);
         if self.len() > self.max_size {
@@ -61,6 +66,11 @@ impl EditorState {
     /// left by earlier undos are dropped, as in vim. `undo` and `redo` push
     /// onto the opposite stack themselves and must not call this.
     ///
+    /// Unlike the steps the editor's actions record, which raise the
+    /// [`revision`](EditorState::revision) only when they change the text, a
+    /// step recorded here always raises it, so a change made to `lines` after
+    /// it is seen as a change of the buffer.
+    ///
     /// Each call copies the whole buffer, so its cost grows with the text.
     /// Only the latest 100 steps are kept; older ones are dropped.
     ///
@@ -76,6 +86,14 @@ impl EditorState {
     /// assert_eq!(state.lines, Lines::from("a\nb\nc"));
     /// ```
     pub fn capture(&mut self) {
+        self.record_undo_step();
+        self.mark_changed();
+    }
+
+    /// Records the current text and cursor as an undo step without raising
+    /// the revision; the editor's own actions raise it when they change the
+    /// text.
+    pub(crate) fn record_undo_step(&mut self) {
         self.redo.clear();
         let editor_state = UndoState {
             lines: self.lines.clone(),
@@ -86,25 +104,17 @@ impl EditorState {
 
     pub fn undo(&mut self) {
         if let Some(prev) = self.undo.pop() {
-            let current = UndoState {
-                lines: self.lines.clone(),
-                cursor: self.cursor,
-            };
-            self.lines = prev.lines;
-            self.cursor = prev.cursor;
-            self.redo.push(current);
+            let cursor = std::mem::replace(&mut self.cursor, prev.cursor);
+            let lines = self.replace_lines(prev.lines);
+            self.redo.push(UndoState { lines, cursor });
         }
     }
 
     pub fn redo(&mut self) {
         if let Some(prev) = self.redo.pop() {
-            let current = UndoState {
-                lines: self.lines.clone(),
-                cursor: self.cursor,
-            };
-            self.lines = prev.lines;
-            self.cursor = prev.cursor;
-            self.undo.push(current);
+            let cursor = std::mem::replace(&mut self.cursor, prev.cursor);
+            let lines = self.replace_lines(prev.lines);
+            self.undo.push(UndoState { lines, cursor });
         }
     }
 }

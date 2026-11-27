@@ -25,33 +25,34 @@ fn paste(state: &mut EditorState, before: bool) {
         return;
     }
 
-    state.capture();
-    state.clamp_column();
+    state.record_edit(|state| {
+        state.clamp_column();
 
-    if state.view.single_line {
-        let s = s.replace('\n', " ").replace('\r', "");
-        if before {
+        if state.view.single_line {
+            let s = s.replace('\n', " ").replace('\r', "");
+            if before {
+                insert_str(&mut state.lines, &mut state.cursor, &s);
+            } else {
+                append_str(&mut state.lines, &mut state.cursor, &s);
+            }
+            return;
+        }
+
+        if let Some(stripped) = s.strip_prefix('\n') {
+            let row = if before {
+                state.cursor.row
+            } else {
+                min(max_row(state), state.cursor.row + 1)
+            };
+            state.cursor = Index2::new(row, 0);
+            state.lines.insert(RowIndex::new(row), vec![]);
+            append_str(&mut state.lines, &mut state.cursor, stripped);
+        } else if before {
             insert_str(&mut state.lines, &mut state.cursor, &s);
         } else {
             append_str(&mut state.lines, &mut state.cursor, &s);
         }
-        return;
-    }
-
-    if let Some(stripped) = s.strip_prefix('\n') {
-        let row = if before {
-            state.cursor.row
-        } else {
-            min(max_row(state), state.cursor.row + 1)
-        };
-        state.cursor = Index2::new(row, 0);
-        state.lines.insert(RowIndex::new(row), vec![]);
-        append_str(&mut state.lines, &mut state.cursor, stripped);
-    } else if before {
-        insert_str(&mut state.lines, &mut state.cursor, &s);
-    } else {
-        append_str(&mut state.lines, &mut state.cursor, &s);
-    }
+    });
 }
 
 #[derive(Clone, Debug)]
@@ -86,18 +87,19 @@ pub struct PasteOverSelection;
 impl Execute for PasteOverSelection {
     fn execute(&mut self, state: &mut EditorState) {
         if let Some(selection) = state.selection.take() {
-            state.capture();
-            state.clamp_column();
-            let _ = delete_selection(state, &selection);
+            state.record_edit(|state| {
+                state.clamp_column();
+                let _ = delete_selection(state, &selection);
 
-            // In single-line mode, replace newlines with spaces
-            let text = state.clip.get_text();
-            let text = if state.view.single_line {
-                text.replace('\n', " ").replace('\r', "")
-            } else {
-                text
-            };
-            insert_str(&mut state.lines, &mut state.cursor, &text);
+                // In single-line mode, replace newlines with spaces
+                let text = state.clip.get_text();
+                let text = if state.view.single_line {
+                    text.replace('\n', " ").replace('\r', "")
+                } else {
+                    text
+                };
+                insert_str(&mut state.lines, &mut state.cursor, &text);
+            });
         }
     }
 
