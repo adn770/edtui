@@ -1,12 +1,77 @@
 //! A counter that increases whenever the text of the buffer changes.
-use crate::EditorState;
+//!
+//! Two crate-internal ways keep it up to date:
+//!
+//! - [`EditorState::record_edit`] for an action that records its own undo
+//!   step: it records the step, runs the edit and raises the revision only if
+//!   the text differs from the recorded step.
+//! - [`EditorState::mark_changed`] for code that changes the text without
+//!   recording a step of its own, such as typing in insert mode, whose step is
+//!   recorded once when insert mode starts. Call it right where the text
+//!   changes, and only when it does.
+//!
+//! Code that replaces the whole text uses [`EditorState::replace_lines`],
+//! which raises the revision only if the new text differs.
+use crate::{EditorState, Lines};
 
 impl EditorState {
     /// Returns the buffer revision, a number that increases whenever the
     /// text changes.
+    ///
+    /// Compare two readings to tell cheaply whether the buffer changed in
+    /// between, for example before and after handing a key to the editor.
+    /// Every edit made through the editor's actions raises it, and so do
+    /// `undo` and `redo` when they change the text: going back to an earlier
+    /// text gives a new revision, never an earlier one. Actions that leave
+    /// the text as it was, such as motions, searches or rendering, leave the
+    /// revision as it was.
+    ///
+    /// Direct writes to the public `lines` field are not counted on their
+    /// own. Record an undo step with [`EditorState::capture`] before such a
+    /// write: recording the step raises the revision.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use edtui::{EditorState, Lines};
+    /// use edtui::actions::InsertChar;
+    ///
+    /// let mut state = EditorState::new(Lines::from("abc"));
+    /// let before = state.revision();
+    /// state.execute(InsertChar('x'));
+    /// assert!(state.revision() > before);
+    /// ```
     #[must_use]
     pub fn revision(&self) -> u64 {
-        todo!("S006")
+        self.revision
+    }
+
+    /// Records that the text changed.
+    pub(crate) fn mark_changed(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Records an undo step, runs `edit` and raises the revision only if
+    /// `edit` changed the text, so that an edit which finds nothing to do
+    /// keeps the revision.
+    pub(crate) fn record_edit(&mut self, edit: impl FnOnce(&mut Self)) {
+        self.record_undo_step();
+        edit(self);
+        // The step just recorded is the latest one on the undo stack, even
+        // when the stack is full (it drops its oldest step), so it holds the
+        // text as it was before `edit` without another copy of the buffer.
+        if self.undo.last_lines() != Some(&self.lines) {
+            self.mark_changed();
+        }
+    }
+
+    /// Replaces the text with `lines`, raising the revision only if they
+    /// differ, and returns the previous text.
+    pub(crate) fn replace_lines(&mut self, lines: Lines) -> Lines {
+        if lines != self.lines {
+            self.mark_changed();
+        }
+        std::mem::replace(&mut self.lines, lines)
     }
 }
 
