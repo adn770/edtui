@@ -19,24 +19,25 @@ pub struct RemoveChar(pub usize);
 
 impl Execute for RemoveChar {
     fn execute(&mut self, state: &mut EditorState) {
-        state.capture();
-        state.clamp_column();
-        for _ in 0..self.0 {
-            let lines = &mut state.lines;
-            let index = &mut state.cursor;
+        state.record_edit(|state| {
+            state.clamp_column();
+            for _ in 0..self.0 {
+                let lines = &mut state.lines;
+                let index = &mut state.cursor;
 
-            if is_out_of_bounds(lines, index) {
-                return;
+                if is_out_of_bounds(lines, index) {
+                    return;
+                }
+
+                let _ = lines.remove(*index);
+                index.col = index.col.min(
+                    lines
+                        .len_col(index.row)
+                        .unwrap_or_default()
+                        .saturating_sub(1),
+                );
             }
-
-            let _ = lines.remove(*index);
-            index.col = index.col.min(
-                lines
-                    .len_col(index.row)
-                    .unwrap_or_default()
-                    .saturating_sub(1),
-            );
-        }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -55,10 +56,11 @@ impl Execute for ReplaceChar {
         if is_out_of_bounds(&state.lines, &index) {
             return;
         }
-        state.capture();
-        if let Some(ch) = state.lines.get_mut(index) {
-            *ch = self.0;
-        }
+        state.record_edit(|state| {
+            if let Some(ch) = state.lines.get_mut(index) {
+                *ch = self.0;
+            }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -74,10 +76,11 @@ pub struct DeleteChar(pub usize);
 
 impl Execute for DeleteChar {
     fn execute(&mut self, state: &mut EditorState) {
-        state.capture();
-        for _ in 0..self.0 {
-            delete_char(&mut state.lines, &mut state.cursor);
-        }
+        state.record_edit(|state| {
+            for _ in 0..self.0 {
+                delete_char(&mut state.lines, &mut state.cursor);
+            }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -124,11 +127,12 @@ pub struct DeleteCharForward(pub usize);
 
 impl Execute for DeleteCharForward {
     fn execute(&mut self, state: &mut EditorState) {
-        state.capture();
-        state.clamp_column();
-        for _ in 0..self.0 {
-            delete_char_forward(&mut state.lines, &mut state.cursor);
-        }
+        state.record_edit(|state| {
+            state.clamp_column();
+            for _ in 0..self.0 {
+                delete_char_forward(&mut state.lines, &mut state.cursor);
+            }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -165,10 +169,11 @@ impl Execute for DeleteWordForward {
         if state.lines.is_empty() {
             return;
         }
-        state.capture();
-        for _ in 0..self.0 {
-            delete_word_forward(state);
-        }
+        state.record_edit(|state| {
+            for _ in 0..self.0 {
+                delete_word_forward(state);
+            }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -241,10 +246,11 @@ impl Execute for DeleteBigWordForward {
         if state.lines.is_empty() {
             return;
         }
-        state.capture();
-        for _ in 0..self.0 {
-            delete_big_word_forward(state);
-        }
+        state.record_edit(|state| {
+            for _ in 0..self.0 {
+                delete_big_word_forward(state);
+            }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -275,10 +281,11 @@ impl Execute for DeleteWordEnd {
         if state.lines.is_empty() {
             return;
         }
-        state.capture();
-        for _ in 0..self.0 {
-            delete_word_end(state);
-        }
+        state.record_edit(|state| {
+            for _ in 0..self.0 {
+                delete_word_end(state);
+            }
+        });
     }
 }
 
@@ -301,10 +308,11 @@ impl Execute for DeleteBigWordEnd {
         if state.lines.is_empty() {
             return;
         }
-        state.capture();
-        for _ in 0..self.0 {
-            delete_big_word_end(state);
-        }
+        state.record_edit(|state| {
+            for _ in 0..self.0 {
+                delete_big_word_end(state);
+            }
+        });
     }
 }
 
@@ -329,10 +337,11 @@ impl Execute for DeleteWordBackward {
         if state.lines.is_empty() {
             return;
         }
-        state.capture();
-        for _ in 0..self.0 {
-            delete_word_backward(state);
-        }
+        state.record_edit(|state| {
+            for _ in 0..self.0 {
+                delete_word_backward(state);
+            }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -400,17 +409,18 @@ pub struct DeleteLine(pub usize);
 
 impl Execute for DeleteLine {
     fn execute(&mut self, state: &mut EditorState) {
-        state.capture();
-        for _ in 0..self.0 {
-            if state.cursor.row >= state.lines.len() {
-                break;
+        state.record_edit(|state| {
+            for _ in 0..self.0 {
+                if state.cursor.row >= state.lines.len() {
+                    break;
+                }
+                let row_index = RowIndex::new(state.cursor.row);
+                let deleted_line = state.lines.remove(row_index).iter().collect::<String>();
+                state.clip.set_text(String::from('\n') + &deleted_line);
+                state.cursor.col = 0;
+                state.cursor.row = state.cursor.row.min(state.lines.len().saturating_sub(1));
             }
-            let row_index = RowIndex::new(state.cursor.row);
-            let deleted_line = state.lines.remove(row_index).iter().collect::<String>();
-            state.clip.set_text(String::from('\n') + &deleted_line);
-            state.cursor.col = 0;
-            state.cursor.row = state.cursor.row.min(state.lines.len().saturating_sub(1));
-        }
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -424,28 +434,28 @@ pub struct DeleteToFirstCharOfLine;
 
 impl Execute for DeleteToFirstCharOfLine {
     fn execute(&mut self, state: &mut EditorState) {
-        state.capture();
+        state.record_edit(|state| {
+            let row_index = RowIndex::new(state.cursor.row);
+            let Some(row) = state.lines.get_mut(row_index) else {
+                return;
+            };
 
-        let row_index = RowIndex::new(state.cursor.row);
-        let Some(row) = state.lines.get_mut(row_index) else {
-            return;
-        };
+            let col = state.cursor.col;
 
-        let col = state.cursor.col;
+            let first_char = row
+                .iter()
+                .position(|c| !c.is_whitespace())
+                .unwrap_or(row.len());
 
-        let first_char = row
-            .iter()
-            .position(|c| !c.is_whitespace())
-            .unwrap_or(row.len());
+            let anchor = if col <= first_char { 0 } else { first_char };
 
-        let anchor = if col <= first_char { 0 } else { first_char };
+            if anchor < col && col <= row.len() {
+                let deleted = row.drain(anchor..col).collect();
+                state.clip.set_text(deleted);
+            }
 
-        if anchor < col && col <= row.len() {
-            let deleted = row.drain(anchor..col).collect();
-            state.clip.set_text(deleted);
-        }
-
-        state.cursor.col = anchor;
+            state.cursor.col = anchor;
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -462,15 +472,16 @@ impl Execute for DeleteToEndOfLine {
         if is_out_of_bounds(&state.lines, &state.cursor) {
             return;
         }
-        state.capture();
-        let Some(row) = state.lines.get_mut(RowIndex::new(state.cursor.row)) else {
-            return;
-        };
-        let deleted_chars = row.drain(state.cursor.col..);
-        if state.mode != EditorMode::Insert {
-            state.cursor.col = state.cursor.col.saturating_sub(1);
-        }
-        state.clip.set_text(deleted_chars.collect());
+        state.record_edit(|state| {
+            let Some(row) = state.lines.get_mut(RowIndex::new(state.cursor.row)) else {
+                return;
+            };
+            let deleted_chars = row.drain(state.cursor.col..);
+            if state.mode != EditorMode::Insert {
+                state.cursor.col = state.cursor.col.saturating_sub(1);
+            }
+            state.clip.set_text(deleted_chars.collect());
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -495,13 +506,14 @@ impl Execute for DeleteFindForward {
         let Some(target) = find_char_forward(state, target_char) else {
             return;
         };
-        state.capture();
-        let Some(row) = state.lines.get_mut(RowIndex::new(state.cursor.row)) else {
-            return;
-        };
-        let deleted = row.drain(state.cursor.col..=target).collect();
-        state.clip.set_text(deleted);
-        state.clamp_column();
+        state.record_edit(|state| {
+            let Some(row) = state.lines.get_mut(RowIndex::new(state.cursor.row)) else {
+                return;
+            };
+            let deleted = row.drain(state.cursor.col..=target).collect();
+            state.clip.set_text(deleted);
+            state.clamp_column();
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -530,13 +542,14 @@ impl Execute for DeleteTillForward {
         let Some(target) = find_char_forward(state, target_char) else {
             return;
         };
-        state.capture();
-        let Some(row) = state.lines.get_mut(RowIndex::new(state.cursor.row)) else {
-            return;
-        };
-        let deleted = row.drain(state.cursor.col..target).collect();
-        state.clip.set_text(deleted);
-        state.clamp_column();
+        state.record_edit(|state| {
+            let Some(row) = state.lines.get_mut(RowIndex::new(state.cursor.row)) else {
+                return;
+            };
+            let deleted = row.drain(state.cursor.col..target).collect();
+            state.clip.set_text(deleted);
+            state.clamp_column();
+        });
     }
 
     fn is_repeatable(&self) -> bool {
@@ -555,9 +568,10 @@ pub struct DeleteSelection;
 impl Execute for DeleteSelection {
     fn execute(&mut self, state: &mut EditorState) {
         if let Some(selection) = state.selection.take() {
-            state.capture();
-            let drained = delete_selection(state, &selection);
-            state.clip.set_text(drained.into());
+            state.record_edit(|state| {
+                let drained = delete_selection(state, &selection);
+                state.clip.set_text(drained.into());
+            });
         }
         state.selection = None;
     }
@@ -584,8 +598,9 @@ impl Execute for JoinLineWithLineBelow {
         if state.cursor.row + 1 >= state.lines.len() {
             return;
         }
-        state.capture();
-        state.lines.join_lines(state.cursor.row);
+        state.record_edit(|state| {
+            state.lines.join_lines(state.cursor.row);
+        });
     }
 
     fn is_repeatable(&self) -> bool {
