@@ -51,12 +51,31 @@ pub(crate) struct UndoState {
 }
 
 impl EditorState {
-    /// Records the current state as an undo step.
+    /// Records the current text and cursor as an undo step.
+    ///
+    /// Call this before changing `lines` directly, so that the change is
+    /// undone and redone in one step. Edits made through the editor's own
+    /// actions record their steps themselves.
     ///
     /// A new undo step starts a new branch of history, so the redo steps
     /// left by earlier undos are dropped, as in vim. `undo` and `redo` push
     /// onto the opposite stack themselves and must not call this.
-    pub(crate) fn capture(&mut self) {
+    ///
+    /// Each call copies the whole buffer, so its cost grows with the text.
+    /// Only the latest 100 steps are kept; older ones are dropped.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use edtui::{EditorState, Lines};
+    ///
+    /// let mut state = EditorState::new(Lines::from("a\nb\nc"));
+    /// state.capture();
+    /// state.lines = Lines::from("a\nX");
+    /// state.undo();
+    /// assert_eq!(state.lines, Lines::from("a\nb\nc"));
+    /// ```
+    pub fn capture(&mut self) {
         self.redo.clear();
         let editor_state = UndoState {
             lines: self.lines.clone(),
