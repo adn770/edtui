@@ -144,6 +144,12 @@ impl<'a, 'b> EditorView<'a, 'b> {
         self
     }
 
+    /// Sets whether the horizontal offset stays where it is instead of following the cursor.
+    #[must_use]
+    pub fn free_hscroll(self, _free: bool) -> Self {
+        todo!("S007")
+    }
+
     pub(super) fn get_wrap(&self) -> bool {
         self.state.view.wrap
     }
