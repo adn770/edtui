@@ -1,9 +1,4 @@
-use crate::{
-    helper::{char_width, chars_width},
-    view::line_wrapper::LineWrapper,
-    view::LineNumbers,
-    Lines,
-};
+use crate::{helper::display_cell, view::line_wrapper::LineWrapper, view::LineNumbers, Lines};
 use ratatui_core::layout::{Position, Rect};
 
 /// Represents the (x, y) offset of the editor's viewport.
@@ -21,7 +16,7 @@ pub(crate) struct ViewState {
     pub(crate) screen_area: Rect,
     /// Whether the lines are wrapped.
     pub(crate) wrap: bool,
-    /// The number of spaces used to display a tab.
+    /// The distance in columns between tab stops.
     pub(crate) tab_width: usize,
     /// Line numbers configuration.
     pub(crate) line_numbers: LineNumbers,
@@ -79,7 +74,8 @@ impl ViewState {
         self.screen_area = area.into();
     }
 
-    /// Updates the viewports horizontal offset.
+    /// Updates the viewports horizontal offset, in screen columns, so that the cell of the
+    /// cursor is within the `width` visible columns.
     pub(crate) fn update_viewport_horizontal(
         &mut self,
         width: usize,
@@ -91,42 +87,16 @@ impl ViewState {
             return self.viewport.x;
         };
 
+        let (start, cell_width) = display_cell(line, cursor_col, self.tab_width);
+        let end = start + cell_width;
+
         // scroll left
-        if cursor_col < self.viewport.x {
-            self.viewport.x = cursor_col;
-            return self.viewport.x;
+        if start < self.viewport.x {
+            self.viewport.x = start;
         }
-
-        // Iterate forward from the viewport.x position and calculate width
-        let mut max_cursor_pos = self.viewport.x;
-        let mut current_width = 0;
-        for &ch in line.iter().skip(self.viewport.x) {
-            current_width += char_width(ch, self.tab_width);
-            if current_width >= width {
-                break;
-            }
-            max_cursor_pos += 1;
-        }
-
-        // scroll right
-        if cursor_col > max_cursor_pos {
-            let mut backward_width = 0;
-            let mut new_viewport_x = cursor_col;
-
-            // Iterate backward from max_cursor_pos to find the first fitting character
-            for i in (0..=cursor_col).rev() {
-                let char_width = match line.get(i) {
-                    Some(&ch) => char_width(ch, self.tab_width),
-                    None => 1,
-                };
-                backward_width += char_width;
-                if backward_width >= width {
-                    break;
-                }
-                new_viewport_x = new_viewport_x.saturating_sub(1);
-            }
-
-            self.viewport.x = new_viewport_x;
+        // scroll right, keeping the start of a cell wider than the view visible
+        else if end > self.viewport.x + width {
+            self.viewport.x = end.saturating_sub(width).min(start);
         }
 
         self.viewport.x
@@ -201,8 +171,9 @@ impl ViewState {
 
         let skip = lines.len().saturating_sub(cursor_row + 1);
         for (i, line) in lines.iter_row().rev().skip(skip).enumerate() {
-            let line_width = chars_width(line, self.tab_width);
-            let current_row_height = LineWrapper::determine_split(line_width, max_width).len();
+            let current_row_height = LineWrapper::wrap_line(line, max_width, self.tab_width)
+                .len()
+                .max(1);
 
             // If we run out of height or exceed it, scroll the viewport.
             if remaining_height < current_row_height {
