@@ -30,6 +30,11 @@ impl Stack {
         }
     }
 
+    /// Drops every stored step.
+    pub(crate) fn clear(&mut self) {
+        self.inner.clear();
+    }
+
     fn len(&mut self) -> usize {
         self.inner.len()
     }
@@ -46,7 +51,13 @@ pub(crate) struct UndoState {
 }
 
 impl EditorState {
+    /// Records the current state as an undo step.
+    ///
+    /// A new undo step starts a new branch of history, so the redo steps
+    /// left by earlier undos are dropped, as in vim. `undo` and `redo` push
+    /// onto the opposite stack themselves and must not call this.
     pub(crate) fn capture(&mut self) {
+        self.redo.clear();
         let editor_state = UndoState {
             lines: self.lines.clone(),
             cursor: self.cursor,
