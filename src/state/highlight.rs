@@ -11,6 +11,13 @@ pub struct Highlight {
     /// End position (row, column), inclusive.
     pub end: Index2,
     /// Style to apply to the highlighted range.
+    ///
+    /// The style is layered over the style underneath (the syntax colours, or the theme's base
+    /// style without a syntax highlighter) with [`Style::patch`]: the fields it sets replace
+    /// those underneath, the fields it leaves unset keep their value. A range that sets only a
+    /// background therefore keeps the text's foreground colour. Overlapping ranges layer in
+    /// the order they were given, each patched over the result of the ranges before it. A
+    /// selection is drawn over highlight ranges and is not layered.
     pub style: Style,
 }
 
