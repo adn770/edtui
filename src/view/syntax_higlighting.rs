@@ -46,8 +46,12 @@ pub struct SyntaxHighlighter {
     theme_set: Arc<ThemeSet>,
     syntax_ref: SyntaxReference,
     syntax_set: Arc<SyntaxSet>,
+    convert: Option<ColorConversion>,
     cache: Arc<Mutex<LineCache>>,
 }
+
+/// A caller's function from a syntect colour to the colour drawn, shared by clones.
+type ColorConversion = Arc<dyn Fn(SyntectColor) -> Color + Send + Sync>;
 
 /// The highlighted lines of a buffer, from its first line on, in order.
 #[derive(Default)]
@@ -151,18 +155,28 @@ impl SyntaxHighlighter {
             theme_set,
             syntax_ref,
             syntax_set,
+            convert: None,
             cache: Arc::default(),
         }
     }
 
     /// Sets the function that turns each syntect foreground colour, with its alpha, into the
     /// colour drawn. Without one, a colour `(r, g, b)` is drawn as `Color::Rgb(r, g, b)`.
+    ///
+    /// The result may be any ratatui colour, `Color::Indexed` or `Color::Reset` included, so a
+    /// program can fit theme colours to the terminal's colour depth or decode themes that
+    /// store a palette index in `r`. The function is kept by clones and by
+    /// [`Self::custom_theme`], [`Self::custom_syntax_ref`] and [`Self::theme`].
+    ///
+    /// The returned highlighter has a new, empty cache, not shared with `self` or its clones,
+    /// whose cached colours were converted by the previous function.
     #[must_use]
-    pub fn color_map<F>(self, _convert: F) -> Self
+    pub fn color_map<F>(mut self, convert: F) -> Self
     where
         F: Fn(SyntectColor) -> Color + Send + Sync + 'static,
     {
-        todo!("S063")
+        self.convert = Some(Arc::new(convert));
+        self.with_new_cache()
     }
 
     /// Set a custom theme. If you would like to use a predefined
@@ -341,6 +355,14 @@ impl SyntaxHighlighter {
         LineState { highlight, parse }
     }
 
+    /// The colour drawn for the syntect colour `fg`.
+    fn to_color(&self, fg: SyntectColor) -> Color {
+        match &self.convert {
+            Some(convert) => convert(fg),
+            None => Color::Rgb(fg.r, fg.g, fg.b),
+        }
+    }
+
     /// Highlights one line from the state `start` left by the line above.
     fn highlight_from(&self, start: &LineState, line: &[char]) -> CachedLine {
         let LineState { highlight, parse } = start.clone();
@@ -356,9 +378,8 @@ impl SyntaxHighlighter {
                 ranges
                     .into_iter()
                     .map(|(style, piece)| {
-                        let fg = style.foreground;
                         (
-                            Color::Rgb(fg.r, fg.g, fg.b),
+                            self.to_color(style.foreground),
                             piece.trim_end_matches('\n').to_string(),
                         )
                     })
