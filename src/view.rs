@@ -6,6 +6,8 @@ mod render_line;
 #[cfg(all(test, feature = "syntax-highlighting"))]
 mod stateful_syntax_tests;
 pub mod status_line;
+#[cfg(all(test, feature = "syntax-highlighting"))]
+mod syntax_color_map_tests;
 #[cfg(feature = "syntax-highlighting")]
 pub mod syntax_higlighting;
 pub mod theme;

@@ -1,7 +1,7 @@
 use super::internal::InternalSpan;
 use crate::syntect::{
     easy::HighlightLines,
-    highlighting::{HighlightState, Theme, ThemeSet},
+    highlighting::{Color as SyntectColor, HighlightState, Theme, ThemeSet},
     parsing::{ParseState, SyntaxReference, SyntaxSet},
 };
 use crate::view::syntax_higlighting::SyntaxHighlighterError::{ExtensionNotFound, ThemeNotFound};
@@ -153,6 +153,16 @@ impl SyntaxHighlighter {
             syntax_set,
             cache: Arc::default(),
         }
+    }
+
+    /// Sets the function that turns each syntect foreground colour, with its alpha, into the
+    /// colour drawn. Without one, a colour `(r, g, b)` is drawn as `Color::Rgb(r, g, b)`.
+    #[must_use]
+    pub fn color_map<F>(self, _convert: F) -> Self
+    where
+        F: Fn(SyntectColor) -> Color + Send + Sync + 'static,
+    {
+        todo!("S063")
     }
 
     /// Set a custom theme. If you would like to use a predefined
