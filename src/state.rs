@@ -251,6 +251,26 @@ impl EditorState {
         self.view.viewport.y = y;
     }
 
+    /// Returns the screen column where character `col` of line `row` starts and the number of
+    /// columns it takes, counted from the start of the line, with the tab width of the view.
+    ///
+    /// Positions past the end of the line take one column each, as a cursor there does. Returns
+    /// `None` when `row` is past the last line.
+    pub fn display_cell(&self, row: usize, col: usize) -> Option<(usize, usize)> {
+        let _ = (row, col);
+        todo!("S064")
+    }
+
+    /// Returns the character of line `row` drawn in screen column `x`, counted from the start
+    /// of the line: the inverse of [`EditorState::display_cell`].
+    ///
+    /// Columns past the end of the line count one character each. Returns `None` when `row` is
+    /// past the last line.
+    pub fn char_at_column(&self, row: usize, x: usize) -> Option<usize> {
+        let _ = (row, x);
+        todo!("S064")
+    }
+
     /// Sets the viewport height (number of visible rows).
     ///
     /// This is set automatically during render, so there is usually no need
@@ -259,6 +279,9 @@ impl EditorState {
         self.view.update_num_rows(height);
     }
 }
+
+#[cfg(test)]
+mod display_columns_tests;
 
 #[cfg(test)]
 mod tests {
