@@ -12,8 +12,8 @@ use self::view::ViewState;
 use self::{mode::EditorMode, selection::Selection, undo::Stack};
 use crate::actions::{Action, Execute};
 use crate::clipboard::{Clipboard, ClipboardTrait};
-use crate::helper::max_col;
-use crate::{Index2, Lines};
+use crate::helper::{self, max_col};
+use crate::{Index2, Lines, RowIndex};
 use ratatui_core::layout::Position;
 
 /// Represents the state of an editor.
@@ -249,8 +249,8 @@ impl EditorState {
     /// Positions past the end of the line take one column each, as a cursor there does. Returns
     /// `None` when `row` is past the last line.
     pub fn display_cell(&self, row: usize, col: usize) -> Option<(usize, usize)> {
-        let _ = (row, col);
-        todo!("S064")
+        let line = self.lines.get(RowIndex::new(row))?;
+        Some(helper::display_cell(line, col, self.view.tab_width))
     }
 
     /// Returns the character of line `row` drawn in screen column `x`, counted from the start
@@ -259,8 +259,8 @@ impl EditorState {
     /// Columns past the end of the line count one character each. Returns `None` when `row` is
     /// past the last line.
     pub fn char_at_column(&self, row: usize, x: usize) -> Option<usize> {
-        let _ = (row, x);
-        todo!("S064")
+        let line = self.lines.get(RowIndex::new(row))?;
+        Some(helper::char_at_column(line, x, self.view.tab_width))
     }
 
     /// Sets the viewport height (number of visible rows).
