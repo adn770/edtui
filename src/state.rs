@@ -95,7 +95,7 @@ impl EditorState {
             view: ViewState::default(),
             search: SearchState::default(),
             undo: Stack::new(),
-            redo: Stack::new(),
+            redo: Stack::unlimited(),
             revision: 0,
             clip: Clipboard::default(),
             last_change: None,

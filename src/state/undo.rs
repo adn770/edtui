@@ -5,22 +5,42 @@
 //! In the long run, this should be replaced with an action-based mechanism.
 use crate::{EditorState, Index2, Lines};
 
+/// The number of undo steps kept unless another limit is set.
+const DEFAULT_MAX_STEPS: usize = 100;
+
 #[derive(Debug, Clone)]
 pub(crate) struct Stack {
     inner: Vec<UndoState>,
-    max_size: usize,
+    max_steps: usize,
+    max_bytes: Option<usize>,
+    /// The total size of the stored copies, as [`UndoState::bytes`] counts it.
+    bytes: usize,
 }
 
 impl Stack {
     pub(crate) fn new() -> Self {
         Self {
             inner: Vec::new(),
-            max_size: 100,
+            max_steps: DEFAULT_MAX_STEPS,
+            max_bytes: None,
+            bytes: 0,
+        }
+    }
+
+    /// A stack that never drops steps: the redo history holds only steps
+    /// undone from the limited undo history, so it stays within those limits
+    /// by itself, and dropping its oldest step would lose the newest text.
+    pub(crate) fn unlimited() -> Self {
+        Self {
+            max_steps: usize::MAX,
+            ..Self::new()
         }
     }
 
     pub(crate) fn pop(&mut self) -> Option<UndoState> {
-        self.inner.pop()
+        let step = self.inner.pop()?;
+        self.bytes -= step.bytes();
+        Some(step)
     }
 
     /// Returns the text of the latest step, if any.
@@ -28,24 +48,52 @@ impl Stack {
         self.inner.last().map(|step| &step.lines)
     }
 
+    /// Stores `value` as the newest step, then drops the oldest steps until
+    /// both limits hold again; the newest step is always kept.
     pub(crate) fn push(&mut self, value: UndoState) {
+        self.bytes += value.bytes();
         self.inner.push(value);
-        if self.len() > self.max_size {
-            self.remove(0);
+        self.enforce_limits();
+    }
+
+    /// Sets the limits, dropping the oldest stored steps that no longer fit.
+    fn set_limits(&mut self, max_steps: usize, max_bytes: Option<usize>) {
+        self.max_steps = max_steps;
+        self.max_bytes = max_bytes;
+        self.enforce_limits();
+    }
+
+    /// Drops the oldest steps until both limits hold; the newest step is
+    /// always kept.
+    fn enforce_limits(&mut self) {
+        let excess = self.excess_steps();
+        self.bytes -= self.inner.drain(..excess).map(|s| s.bytes()).sum::<usize>();
+    }
+
+    /// How many of the oldest steps must go for both limits to hold, keeping
+    /// at least the newest step.
+    fn excess_steps(&self) -> usize {
+        let len = self.inner.len();
+        let mut excess = len.saturating_sub(self.max_steps.max(1));
+        let Some(max) = self.max_bytes else {
+            return excess;
+        };
+        let dropped: usize = self.inner.iter().take(excess).map(UndoState::bytes).sum();
+        let mut kept = self.bytes - dropped;
+        for step in self.inner.iter().take(len.saturating_sub(1)).skip(excess) {
+            if kept <= max {
+                break;
+            }
+            kept -= step.bytes();
+            excess += 1;
         }
+        excess
     }
 
     /// Drops every stored step.
     pub(crate) fn clear(&mut self) {
         self.inner.clear();
-    }
-
-    fn len(&mut self) -> usize {
-        self.inner.len()
-    }
-
-    fn remove(&mut self, index: usize) {
-        self.inner.remove(index);
+        self.bytes = 0;
     }
 }
 
@@ -53,6 +101,15 @@ impl Stack {
 pub(crate) struct UndoState {
     lines: Lines,
     cursor: Index2,
+}
+
+impl UndoState {
+    /// The size of the stored copy of the text: its characters as stored,
+    /// `size_of::<char>()` bytes each, plus the vector that holds each line.
+    fn bytes(&self) -> usize {
+        let chars: usize = self.lines.iter_row().map(Vec::len).sum();
+        chars * std::mem::size_of::<char>() + self.lines.len() * std::mem::size_of::<Vec<char>>()
+    }
 }
 
 impl EditorState {
@@ -72,7 +129,10 @@ impl EditorState {
     /// it is seen as a change of the buffer.
     ///
     /// Each call copies the whole buffer, so its cost grows with the text.
-    /// Only the latest 100 steps are kept; older ones are dropped.
+    /// Only the latest steps within the limits are kept (see
+    /// [`set_max_undo_steps`](EditorState::set_max_undo_steps) and
+    /// [`set_max_undo_bytes`](EditorState::set_max_undo_bytes)); older ones are
+    /// dropped.
     ///
     /// # Example
     ///
@@ -103,27 +163,43 @@ impl EditorState {
     }
 
     /// Sets the largest number of undo steps kept; the oldest steps are
-    /// dropped first. The default is 100.
-    pub fn set_max_undo_steps(&mut self, _steps: usize) {
-        todo!("S062")
+    /// dropped first, at once if more are stored, and the newest step is always
+    /// kept. The default is 100.
+    ///
+    /// The redo history holds only steps undone from the undo history, so it
+    /// needs no limit of its own.
+    pub fn set_max_undo_steps(&mut self, steps: usize) {
+        let max_bytes = self.undo.max_bytes;
+        self.undo.set_limits(steps, max_bytes);
     }
 
     /// The largest number of undo steps kept.
     #[must_use]
     pub fn max_undo_steps(&self) -> usize {
-        todo!("S062")
+        self.undo.max_steps
     }
 
     /// Sets the largest total size of the stored undo copies, or removes the
-    /// limit with `None`, which is the default.
-    pub fn set_max_undo_bytes(&mut self, _bytes: Option<usize>) {
-        todo!("S062")
+    /// limit with `None`, which is the default. The oldest steps are dropped
+    /// first, at once if the stored ones exceed it, and the newest step is
+    /// always kept.
+    ///
+    /// A copy's size counts the characters of its text at
+    /// `size_of::<char>()` bytes each, as the editor stores them, plus the
+    /// vector that holds each line; allocator overhead is not counted.
+    ///
+    /// The limit applies to the undo history. The redo history holds only
+    /// steps undone from it, so together they stay within about the limit plus
+    /// one copy of the text.
+    pub fn set_max_undo_bytes(&mut self, bytes: Option<usize>) {
+        let max_steps = self.undo.max_steps;
+        self.undo.set_limits(max_steps, bytes);
     }
 
     /// The largest total size of the stored undo copies, if limited.
     #[must_use]
     pub fn max_undo_bytes(&self) -> Option<usize> {
-        todo!("S062")
+        self.undo.max_bytes
     }
 
     pub fn undo(&mut self) {
