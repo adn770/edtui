@@ -102,6 +102,30 @@ impl EditorState {
         self.undo.push(editor_state);
     }
 
+    /// Sets the largest number of undo steps kept; the oldest steps are
+    /// dropped first. The default is 100.
+    pub fn set_max_undo_steps(&mut self, _steps: usize) {
+        todo!("S062")
+    }
+
+    /// The largest number of undo steps kept.
+    #[must_use]
+    pub fn max_undo_steps(&self) -> usize {
+        todo!("S062")
+    }
+
+    /// Sets the largest total size of the stored undo copies, or removes the
+    /// limit with `None`, which is the default.
+    pub fn set_max_undo_bytes(&mut self, _bytes: Option<usize>) {
+        todo!("S062")
+    }
+
+    /// The largest total size of the stored undo copies, if limited.
+    #[must_use]
+    pub fn max_undo_bytes(&self) -> Option<usize> {
+        todo!("S062")
+    }
+
     pub fn undo(&mut self) {
         if let Some(prev) = self.undo.pop() {
             let cursor = std::mem::replace(&mut self.cursor, prev.cursor);
@@ -254,5 +278,231 @@ mod tests {
         assert_eq!(s.lines, Lines::from("oneZ"));
         key(&mut handler, &mut s, KeyCode::Char('u'));
         assert_eq!(s.lines, Lines::from("one"));
+    }
+
+    // ---- S062: configurable undo limits ----
+
+    fn removals(s: &mut EditorState, n: usize) {
+        for _ in 0..n {
+            remove_at(s, 0);
+        }
+    }
+
+    /// Undoes until nothing changes any more and returns how many undos changed the text.
+    fn undo_all(s: &mut EditorState) -> usize {
+        let mut count = 0;
+        loop {
+            let before = s.lines.clone();
+            s.undo();
+            if s.lines == before {
+                return count;
+            }
+            count += 1;
+        }
+    }
+
+    #[test]
+    fn ac1_the_default_limit_is_100_steps() {
+        let s = state("abc");
+        assert_eq!(s.max_undo_steps(), 100);
+    }
+
+    #[test]
+    fn ac1_the_limit_of_steps_can_be_set() {
+        let mut s = state("abc");
+        s.set_max_undo_steps(3);
+        assert_eq!(s.max_undo_steps(), 3);
+    }
+
+    #[test]
+    fn ac1_a_limit_of_3_keeps_three_undos_after_a_fourth_step() {
+        let mut s = state("abcdef");
+        s.set_max_undo_steps(3);
+        removals(&mut s, 4);
+        assert_eq!(s.lines, Lines::from("ef"));
+        assert_eq!(undo_all(&mut s), 3);
+        assert_eq!(s.lines, Lines::from("bcdef"));
+    }
+
+    #[test]
+    fn ac1_a_raised_limit_keeps_more_than_100_steps() {
+        let mut s = state(&"a".repeat(150));
+        s.set_max_undo_steps(120);
+        removals(&mut s, 150);
+        assert_eq!(undo_all(&mut s), 120);
+    }
+
+    #[test]
+    fn ac2_the_size_limit_is_unset_by_default() {
+        let s = state("abc");
+        assert_eq!(s.max_undo_bytes(), None);
+    }
+
+    #[test]
+    fn ac2_the_size_limit_can_be_set_and_removed() {
+        let mut s = state("abc");
+        s.set_max_undo_bytes(Some(4096));
+        assert_eq!(s.max_undo_bytes(), Some(4096));
+        s.set_max_undo_bytes(None);
+        assert_eq!(s.max_undo_bytes(), None);
+    }
+
+    #[test]
+    fn ac2_a_generous_size_limit_drops_nothing() {
+        let mut s = state(&"x".repeat(1000));
+        s.set_max_undo_bytes(Some(10_000_000));
+        removals(&mut s, 5);
+        assert_eq!(undo_all(&mut s), 5);
+    }
+
+    #[test]
+    fn ac3_a_size_limit_below_two_copies_keeps_only_the_newest_step() {
+        // The buffer is 1,000 characters, so the limit of 1,500 is below two
+        // copies however a copy is measured.
+        let mut s = state(&"x".repeat(1000));
+        s.set_max_undo_bytes(Some(1500));
+        removals(&mut s, 3);
+        assert_eq!(s.lines, Lines::from("x".repeat(997).as_str()));
+        s.undo();
+        assert_eq!(s.lines, Lines::from("x".repeat(998).as_str()));
+        s.undo();
+        assert_eq!(s.lines, Lines::from("x".repeat(998).as_str()));
+    }
+
+    #[test]
+    fn ac3_the_newest_step_is_kept_when_one_copy_exceeds_the_limit() {
+        let mut s = state(&"x".repeat(1000));
+        s.set_max_undo_bytes(Some(1));
+        removals(&mut s, 3);
+        assert_eq!(undo_all(&mut s), 1);
+        assert_eq!(s.lines, Lines::from("x".repeat(998).as_str()));
+    }
+
+    #[test]
+    fn ac3_the_step_limit_applies_while_the_size_limit_is_generous() {
+        let mut s = state("abcdefgh");
+        s.set_max_undo_steps(2);
+        s.set_max_undo_bytes(Some(10_000_000));
+        removals(&mut s, 5);
+        assert_eq!(undo_all(&mut s), 2);
+    }
+
+    #[test]
+    fn ac3_the_size_limit_applies_while_the_step_limit_is_generous() {
+        let mut s = state(&"x".repeat(1000));
+        s.set_max_undo_steps(50);
+        s.set_max_undo_bytes(Some(1500));
+        removals(&mut s, 10);
+        assert_eq!(undo_all(&mut s), 1);
+    }
+
+    #[test]
+    fn ac3_a_limit_of_one_step_keeps_the_newest() {
+        let mut s = state("abcd");
+        s.set_max_undo_steps(1);
+        removals(&mut s, 3);
+        assert_eq!(undo_all(&mut s), 1);
+        assert_eq!(s.lines, Lines::from("cd"));
+    }
+
+    #[test]
+    fn ac3_captured_steps_obey_the_limits_too() {
+        let mut s = state("a");
+        s.set_max_undo_steps(2);
+        for text in ["b", "c", "d", "e"] {
+            s.capture();
+            s.lines = Lines::from(text);
+        }
+        assert_eq!(undo_all(&mut s), 2);
+        assert_eq!(s.lines, Lines::from("c"));
+    }
+
+    #[test]
+    fn ac4_undo_and_redo_work_on_the_steps_that_remain() {
+        let mut s = state("abcdef");
+        s.set_max_undo_steps(3);
+        removals(&mut s, 4);
+        let end = s.lines.clone();
+        assert_eq!(undo_all(&mut s), 3);
+        assert_eq!(s.lines, Lines::from("bcdef"));
+        for _ in 0..3 {
+            s.redo();
+        }
+        assert_eq!(s.lines, end);
+        s.redo();
+        assert_eq!(s.lines, end);
+    }
+
+    #[test]
+    fn ac3_lowering_the_step_limit_drops_the_oldest_stored_steps() {
+        let mut s = state("abcdef");
+        removals(&mut s, 5);
+        s.set_max_undo_steps(2);
+        assert_eq!(undo_all(&mut s), 2);
+        assert_eq!(s.lines, Lines::from("def"));
+    }
+
+    #[test]
+    fn ac3_setting_a_size_limit_drops_the_oldest_stored_steps() {
+        let mut s = state(&"x".repeat(1000));
+        removals(&mut s, 5);
+        s.set_max_undo_bytes(Some(1500));
+        assert_eq!(undo_all(&mut s), 1);
+        assert_eq!(s.lines, Lines::from("x".repeat(996).as_str()));
+    }
+
+    #[test]
+    fn ac3_empty_lines_count_towards_the_size_limit() {
+        // A thousand empty lines hold no characters, yet each copy of them
+        // takes memory, so two copies exceed a limit of 1,000 bytes.
+        let mut s = state(&"\n".repeat(999));
+        s.set_max_undo_bytes(Some(1000));
+        for _ in 0..3 {
+            s.capture();
+            s.lines.push(vec!['x']);
+        }
+        assert_eq!(undo_all(&mut s), 1);
+    }
+
+    #[test]
+    fn ac4_redo_reaches_the_newest_text_under_a_size_limit() {
+        // Each step grows the text, so the texts undone from are larger than
+        // the steps kept: redo still reaches the newest text.
+        let mut s = state(&"x".repeat(100));
+        s.set_max_undo_bytes(Some(1100));
+        for len in [150, 200] {
+            s.capture();
+            s.lines = Lines::from("x".repeat(len).as_str());
+        }
+        let end = s.lines.clone();
+        assert_eq!(undo_all(&mut s), 2);
+        s.redo();
+        s.redo();
+        assert_eq!(s.lines, end);
+    }
+
+    #[test]
+    fn ac4_redo_reaches_the_newest_text_under_a_raised_step_limit() {
+        let mut s = state(&"a".repeat(150));
+        s.set_max_undo_steps(120);
+        removals(&mut s, 150);
+        let end = s.lines.clone();
+        assert_eq!(undo_all(&mut s), 120);
+        for _ in 0..120 {
+            s.redo();
+        }
+        assert_eq!(s.lines, end);
+    }
+
+    #[test]
+    fn ac4_a_new_edit_still_clears_redo_under_a_limit() {
+        let mut s = state("abcdef");
+        s.set_max_undo_steps(3);
+        removals(&mut s, 2);
+        s.undo();
+        remove_at(&mut s, 2);
+        let lines = s.lines.clone();
+        s.redo();
+        assert_eq!(s.lines, lines);
     }
 }
