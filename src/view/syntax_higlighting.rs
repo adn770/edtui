@@ -1,6 +1,8 @@
 use super::internal::InternalSpan;
 use crate::syntect::{
-    highlighting::{HighlightIterator, HighlightState, Highlighter, Theme, ThemeSet},
+    highlighting::{
+        Color as SyntectColor, HighlightIterator, HighlightState, Highlighter, Theme, ThemeSet,
+    },
     parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet},
 };
 use crate::view::syntax_higlighting::SyntaxHighlighterError::{ExtensionNotFound, ThemeNotFound};
@@ -24,6 +26,9 @@ fn load_default_themes() -> ThemeSet {
     from_binary(include_bytes!("../../assets/default.themedump"))
 }
 
+/// A function that turns a syntect colour, alpha included, into the colour drawn.
+type ColorMap = Arc<dyn Fn(SyntectColor) -> Color + Send + Sync>;
+
 /// Syntax highlighter settings including theme and syntax.
 #[derive(Clone)]
 pub struct SyntaxHighlighter {
@@ -31,6 +36,7 @@ pub struct SyntaxHighlighter {
     theme_set: Arc<ThemeSet>,
     syntax_ref: SyntaxReference,
     syntax_set: Arc<SyntaxSet>,
+    color_map: Option<ColorMap>,
 }
 
 #[derive(Debug)]
@@ -78,6 +84,7 @@ impl SyntaxHighlighter {
             theme_set,
             syntax_ref,
             syntax_set,
+            color_map: None,
         })
     }
 
@@ -113,16 +120,48 @@ impl SyntaxHighlighter {
             theme_set,
             syntax_ref,
             syntax_set,
+            color_map: None,
         }
     }
 
-    /// Sets the function that turns each syntect foreground colour into the colour drawn.
+    /// Sets the function that turns each syntect foreground colour, with its alpha, into the
+    /// colour drawn. Without one, a colour `(r, g, b)` is drawn as `Color::Rgb(r, g, b)`.
+    ///
+    /// The conversion is kept by clones and by the methods that change the theme or the syntax;
+    /// setting another one replaces it.
+    ///
+    /// ## Example
+    ///
+    /// ```
+    /// use edtui::SyntaxHighlighter;
+    /// use ratatui::style::Color;
+    ///
+    /// // Read the `ansi` theme convention: alpha 0 holds a palette index in `r`.
+    /// let syntax_highlighter = SyntaxHighlighter::new("dracula", "rs")
+    ///     .unwrap()
+    ///     .color_map(|c| match c.a {
+    ///         0 => Color::Indexed(c.r),
+    ///         1 => Color::Reset,
+    ///         _ => Color::Rgb(c.r, c.g, c.b),
+    ///     });
+    /// ```
     #[must_use]
-    pub fn color_map<F>(self, _convert: F) -> Self
+    pub fn color_map<F>(mut self, convert: F) -> Self
     where
-        F: Fn(crate::syntect::highlighting::Color) -> Color + Send + Sync + 'static,
+        F: Fn(SyntectColor) -> Color + Send + Sync + 'static,
     {
-        todo!("S104")
+        self.color_map = Some(Arc::new(convert));
+        self
+    }
+
+    /// The style drawn for a syntect style: its foreground, through the conversion if any.
+    fn to_ratatui_style(&self, style: syntect::highlighting::Style) -> Style {
+        let color = style.foreground;
+        let fg = match &self.color_map {
+            Some(convert) => convert(color),
+            None => Color::Rgb(color.r, color.g, color.b),
+        };
+        Style::default().fg(fg)
     }
 
     /// Set a custom theme. If you would like to use a predefined
@@ -220,6 +259,7 @@ impl SyntaxHighlighter {
 type Operations = Vec<(usize, ScopeStackOp)>;
 
 pub(super) struct LineHighlighter<'a> {
+    syntax: &'a SyntaxHighlighter,
     highlighter: Highlighter<'a>,
     highlight_state: HighlightState,
     operations: std::vec::IntoIter<Operations>,
@@ -230,6 +270,7 @@ impl<'a> LineHighlighter<'a> {
         let highlighter = Highlighter::new(&syntax.theme);
         let highlight_state = HighlightState::new(&highlighter, scopes);
         Self {
+            syntax,
             highlighter,
             highlight_state,
             operations: operations.into_iter(),
@@ -248,7 +289,9 @@ impl<'a> LineHighlighter<'a> {
         )
         .map(|(style, text)| (style, text.trim_end_matches('\n')))
         .filter(|(_, text)| !text.is_empty())
-        .map(|(style, text)| InternalSpan::new(text.to_string(), &to_ratatui_style(style)))
+        .map(|(style, text)| {
+            InternalSpan::new(text.to_string(), &self.syntax.to_ratatui_style(style))
+        })
         .collect()
     }
 }
@@ -428,11 +471,6 @@ fn hash_line(line: &[char]) -> u64 {
 
 fn with_newline(line: &[char]) -> String {
     line.iter().chain(['\n'].iter()).collect()
-}
-
-fn to_ratatui_style(style: syntect::highlighting::Style) -> Style {
-    let color = style.foreground;
-    Style::default().fg(Color::Rgb(color.r, color.g, color.b))
 }
 
 impl Display for SyntaxHighlighterError<'_> {
