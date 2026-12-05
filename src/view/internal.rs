@@ -4,12 +4,13 @@
 #[cfg(feature = "syntax-highlighting")]
 use super::syntax_higlighting::LineHighlighter;
 use crate::{
-    helper::{char_width, span_width, split_str_at},
+    helper::{cells, span_width, split_str_at},
     state::highlight::Highlight,
     state::selection::Selection,
 };
 use jagged::Index2;
 use ratatui_core::{style::Style, text::Span};
+use unicode_width::UnicodeWidthChar;
 
 /// An internal data type that represent a styled span.
 /// Unlike [`ratatui_core::text::Span`] it holds an owned string simplifying lifetime management.
@@ -61,57 +62,6 @@ impl InternalSpan {
         }))
     }
 
-    /// Splits spans by `crop_at` from the left.
-    ///
-    /// This is necessary because when the editor is scrolled horizontally,
-    /// we have to cut off the text from the left.
-    fn crop_spans(spans: &mut Vec<Self>, crop_at: usize) {
-        if crop_at == 0 {
-            return;
-        }
-
-        let mut span_offset = 0;
-        let mut first_visible_span = 0;
-        let mut split_span_at = 0;
-
-        for (i, span) in spans.iter().enumerate() {
-            let span_width = span.content.len();
-            let span_start = span_offset;
-            let span_end = span_offset + span_width;
-
-            // span is fully on screen
-            // ---|span|
-            //  c
-            if span_start >= crop_at {
-                break;
-            }
-
-            // span must be cut to fit on screen
-            // -|span|
-            //   c
-            if span_end > crop_at {
-                split_span_at = crop_at - span_start;
-                break;
-            }
-
-            // span is not shown on screen - remove the full span
-            first_visible_span = i + 1;
-            span_offset += span_width;
-        }
-
-        if first_visible_span > 0 {
-            spans.drain(0..first_visible_span);
-        }
-
-        if split_span_at > 0 {
-            let first_span = spans.remove(0);
-            let (_, right) = split_str_at(&first_span.content, split_span_at);
-            spans.insert(0, InternalSpan::new(right, &first_span.style));
-        }
-    }
-
-    /// Splits spans at `split_start..=split_end` and gives the covered part `style`,
-    /// replacing the style underneath.
     fn split_spans(
         spans: &[Self],
         split_start: usize,
@@ -205,7 +155,6 @@ pub(crate) fn line_into_spans_with_selections<'a>(
     selections: &[&Option<Selection>],
     highlights: &[Highlight],
     row_index: usize,
-    col_skips: usize,
     base_style: &Style,
     selection_style: &Style,
 ) -> Vec<Span<'a>> {
@@ -214,8 +163,8 @@ pub(crate) fn line_into_spans_with_selections<'a>(
     let mut current_span = String::new();
     let mut current_style = *base_style;
 
-    for (i, &ch) in line.iter().skip(col_skips).enumerate() {
-        let position = Index2::new(row_index, col_skips + i);
+    for (i, &ch) in line.iter().enumerate() {
+        let position = Index2::new(row_index, i);
 
         // Determine style: selection takes priority, else highlights layered over base
         let new_style = if selections
@@ -257,7 +206,6 @@ pub(crate) fn line_into_highlighted_spans_with_selections<'a>(
     highlights: &[Highlight],
     line_highlighter: &mut LineHighlighter,
     row_index: usize,
-    col_skips: usize,
     selection_style: &Style,
 ) -> Vec<Span<'a>> {
     let mut internal_spans = line_highlighter.highlight_line(line);
@@ -284,11 +232,35 @@ pub(crate) fn line_into_highlighted_spans_with_selections<'a>(
         }
     }
 
-    if col_skips > 0 {
-        InternalSpan::crop_spans(&mut internal_spans, col_skips);
+    internal_spans.into_iter().map(Span::from).collect()
+}
+
+/// Replaces every character of a line's spans by the text drawn for it (see
+/// [`crate::helper::Cell::push_visible`]), measuring tab stops from the start of the line,
+/// and drops the first `skip_cols` screen columns. Each character keeps its span's style, so
+/// a style over a tab covers every column the tab takes.
+pub(crate) fn spans_to_display<'a>(
+    spans: Vec<Span<'_>>,
+    tab_width: usize,
+    skip_cols: usize,
+) -> Vec<Span<'a>> {
+    let mut laid_out = cells(
+        spans.iter().flat_map(|span| span.content.chars()),
+        tab_width,
+    );
+    let mut display_spans = Vec::with_capacity(spans.len());
+
+    for span in &spans {
+        let mut content = String::with_capacity(span.content.len());
+        for cell in laid_out.by_ref().take(span.content.chars().count()) {
+            cell.push_visible(&mut content, skip_cols);
+        }
+        if !content.is_empty() {
+            display_spans.push(Span::styled(content, span.style));
+        }
     }
 
-    internal_spans.into_iter().map(Span::from).collect()
+    display_spans
 }
 
 /// Finds the position of a character within wrapped spans based on a given
@@ -304,7 +276,6 @@ pub(super) fn find_position_in_wrapped_spans(
     wrapped_spans: &[Vec<Span>],
     col_index: usize,
     max_width: usize,
-    tab_width: usize,
 ) -> Index2 {
     if wrapped_spans.is_empty() {
         return Index2::new(0, col_index);
@@ -317,7 +288,7 @@ pub(super) fn find_position_in_wrapped_spans(
         let max_char_pos = row_char_count.saturating_sub(1);
 
         if char_pos <= max_char_pos {
-            let col = unicode_width_position_in_spans(spans, char_pos, tab_width);
+            let col = unicode_width_position_in_spans(spans, char_pos);
             return Index2::new(row, col);
         }
 
@@ -327,7 +298,7 @@ pub(super) fn find_position_in_wrapped_spans(
     }
 
     let last_span_width = match wrapped_spans.last() {
-        Some(span) => spans_width(span, tab_width),
+        Some(span) => spans_width(span),
         None => 0,
     };
 
@@ -338,9 +309,10 @@ pub(super) fn find_position_in_wrapped_spans(
     }
 }
 
-/// Returns the position of a char in a string taking into
-/// account unicode width.
-pub(super) fn unicode_width_position_in_spans(spans: &[Span], n: usize, tab_width: usize) -> usize {
+/// Returns the screen column of the `n`th character of a row's drawn text, in which tabs and
+/// control characters are already replaced by what is drawn for them (see
+/// [`spans_to_display`]), so each character takes its unicode width.
+pub(super) fn unicode_width_position_in_spans(spans: &[Span], n: usize) -> usize {
     let mut total_width = 0;
     let mut chars_counted = 0;
 
@@ -349,7 +321,7 @@ pub(super) fn unicode_width_position_in_spans(spans: &[Span], n: usize, tab_widt
             if chars_counted >= n {
                 return total_width;
             }
-            total_width += char_width(ch, tab_width);
+            total_width += ch.width().unwrap_or(0);
             chars_counted += 1;
         }
     }
@@ -357,25 +329,12 @@ pub(super) fn unicode_width_position_in_spans(spans: &[Span], n: usize, tab_widt
     total_width
 }
 
-pub(crate) fn find_position_in_spans(spans: &[Span], char_pos: usize, tab_width: usize) -> Index2 {
-    if spans.is_empty() {
-        return Index2::new(0, char_pos);
-    }
-
-    Index2::new(
-        0,
-        unicode_width_position_in_spans(spans, char_pos, tab_width),
-    )
-}
-
 fn count_characters_in_spans(spans: &[Span]) -> usize {
     spans.iter().map(|span| span.content.chars().count()).sum()
 }
 
-fn spans_width(spans: &[Span], tab_width: usize) -> usize {
-    spans
-        .iter()
-        .fold(0, |sum, span| sum + span_width(span, tab_width))
+fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().fold(0, |sum, span| sum + span_width(span))
 }
 
 #[cfg(test)]
@@ -395,7 +354,7 @@ mod tests {
 
         // when `line_into_spans_with_selections` is called
         let spans =
-            line_into_spans_with_selections(&line, &selections, &[], 0, 0, &base, &hightlighted);
+            line_into_spans_with_selections(&line, &selections, &[], 0, &base, &hightlighted);
 
         // then span is split into highlighted spans
         assert_eq!(spans[0], Span::styled("Hel", hightlighted));
@@ -414,15 +373,8 @@ mod tests {
         let line = "Hello".chars().collect::<Vec<char>>();
 
         // when the line is turned into spans without a syntax highlighter
-        let spans = line_into_spans_with_selections(
-            &line,
-            &[],
-            &[highlight],
-            0,
-            0,
-            &base,
-            &Style::default(),
-        );
+        let spans =
+            line_into_spans_with_selections(&line, &[], &[highlight], 0, &base, &Style::default());
 
         // then the covered span carries the base style with the range patched over it
         assert_eq!(
@@ -497,43 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn test_internal_span_crop_spans() {
-        // given a list of spans
-        let base = &Style::default();
-        let original_spans = vec![
-            InternalSpan::new("Hel", base),
-            InternalSpan::new("lo", base),
-            InternalSpan::new("World!", base),
-        ];
-        let mut spans = original_spans.clone();
-
-        // when `crop_spans` is called
-        InternalSpan::crop_spans(&mut spans, 1);
-
-        // then the spans are correctly cropped
-        assert_eq!(spans[0], InternalSpan::new("el", base));
-        assert_eq!(spans[1], InternalSpan::new("lo", base));
-        assert_eq!(spans[2], InternalSpan::new("World!", base));
-
-        // when
-        let mut spans = original_spans.clone();
-        InternalSpan::crop_spans(&mut spans, 2);
-
-        // then
-        assert_eq!(spans[0], InternalSpan::new("l", base));
-        assert_eq!(spans[1], InternalSpan::new("lo", base));
-        assert_eq!(spans[2], InternalSpan::new("World!", base));
-
-        // when
-        let mut spans = original_spans.clone();
-        InternalSpan::crop_spans(&mut spans, 3);
-
-        // then
-        assert_eq!(spans[0], InternalSpan::new("lo", base));
-        assert_eq!(spans[1], InternalSpan::new("World!", base));
-    }
-
-    #[test]
     fn test_internal_span_apply_selection() {
         // given a list of spans
         let base = &Style::default();
@@ -580,13 +495,13 @@ mod tests {
     fn test_unicode_width_position_in_spans() {
         let spans = vec![Span::from("a😀b"), Span::from("c😀d")];
 
-        let index = unicode_width_position_in_spans(&spans, 2, 0);
+        let index = unicode_width_position_in_spans(&spans, 2);
         assert_eq!(index, 3);
 
-        let index = unicode_width_position_in_spans(&spans, 5, 0);
+        let index = unicode_width_position_in_spans(&spans, 5);
         assert_eq!(index, 7);
 
-        let index = unicode_width_position_in_spans(&spans, 99, 0);
+        let index = unicode_width_position_in_spans(&spans, 99);
         assert_eq!(index, 8);
     }
 
@@ -596,16 +511,16 @@ mod tests {
         let line_2 = vec![Span::from("def")];
         let spans = vec![line_1, line_2];
 
-        let position = find_position_in_wrapped_spans(&spans, 2, 3, 0);
+        let position = find_position_in_wrapped_spans(&spans, 2, 3);
         assert_eq!(position, Index2::new(0, 2));
 
-        let position = find_position_in_wrapped_spans(&spans, 3, 3, 0);
+        let position = find_position_in_wrapped_spans(&spans, 3, 3);
         assert_eq!(position, Index2::new(1, 0));
 
-        let position = find_position_in_wrapped_spans(&spans, 5, 3, 0);
+        let position = find_position_in_wrapped_spans(&spans, 5, 3);
         assert_eq!(position, Index2::new(1, 2));
 
-        let position = find_position_in_wrapped_spans(&spans, 6, 3, 0);
+        let position = find_position_in_wrapped_spans(&spans, 6, 3);
         assert_eq!(position, Index2::new(2, 0));
     }
 
@@ -615,16 +530,16 @@ mod tests {
         let line_2 = vec![Span::from("c😀")];
         let spans = vec![line_1, line_2];
 
-        let position = find_position_in_wrapped_spans(&spans, 2, 4, 0);
+        let position = find_position_in_wrapped_spans(&spans, 2, 4);
         assert_eq!(position, Index2::new(0, 3));
 
-        let position = find_position_in_wrapped_spans(&spans, 3, 4, 0);
+        let position = find_position_in_wrapped_spans(&spans, 3, 4);
         assert_eq!(position, Index2::new(1, 0));
 
-        let position = find_position_in_wrapped_spans(&spans, 4, 4, 0);
+        let position = find_position_in_wrapped_spans(&spans, 4, 4);
         assert_eq!(position, Index2::new(1, 1));
 
-        let position = find_position_in_wrapped_spans(&spans, 5, 4, 0);
+        let position = find_position_in_wrapped_spans(&spans, 5, 4);
         assert_eq!(position, Index2::new(1, 3));
     }
 }

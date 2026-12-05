@@ -1,116 +1,90 @@
-use crate::helper::{char_width, span_width, split_str_at};
+use crate::helper::{cells, split_str_at};
 use ratatui_core::text::Span;
-use std::borrow::Cow;
 
 #[derive(Default)]
 pub(crate) struct LineWrapper;
 
 impl LineWrapper {
-    /// Splits a given line width into multiple smaller widths, ensuring each width
-    /// is no larger than the specified maximum width.
-    pub(crate) fn determine_split(line_width: usize, max_width: usize) -> Vec<usize> {
-        if line_width == 0 {
-            return vec![0];
-        }
-
-        let mut remaining_width = line_width;
-        let mut split_widths = Vec::new();
-
-        while remaining_width > 0 {
-            let current_chunk = std::cmp::min(remaining_width, max_width);
-            split_widths.push(current_chunk);
-            remaining_width = remaining_width.saturating_sub(max_width);
-        }
-
-        split_widths
-    }
-
-    pub(crate) fn wrap_line(line: &[char], max_width: usize, tab_width: usize) -> Vec<Vec<char>> {
-        let mut lines = Vec::new();
-        let mut line_width = 0;
-        let mut current_line = Vec::new();
-
-        for &ch in line {
-            let char_width = char_width(ch, tab_width);
-
-            if line_width + char_width > max_width {
-                lines.push(current_line.clone());
-                current_line.clear();
-                line_width = 0;
-            }
-
-            current_line.push(ch);
-            line_width += char_width;
-        }
-
-        if !current_line.is_empty() {
-            lines.push(current_line);
-        }
-
-        lines
-    }
-
-    pub(crate) fn wrap_spans(
-        spans: Vec<Span<'_>>,
+    /// Splits a line into the rows it is drawn on (see [`Self::wrap_rows`]), with tab stops
+    /// every `tab_width` columns from the start of the line. Each row lists, for every
+    /// character drawn on it, the index in `line` of the character it is drawn for and its
+    /// width. A tab is drawn as several blanks and may continue on the next row. A control
+    /// character's notation that does not fit in the columns left on a row starts the next
+    /// row; only one wider than a whole row continues on the rows after it.
+    pub(crate) fn wrap_line(
+        line: &[char],
         max_width: usize,
         tab_width: usize,
-    ) -> Vec<Vec<Span<'_>>> {
-        let mut wrapped_lines = Vec::new();
-        let mut current_line = Vec::new();
-        let mut current_line_width = 0;
+    ) -> Vec<Vec<(usize, usize)>> {
+        let mut rows = Vec::new();
+        let mut row = Vec::new();
+        let mut row_width = 0;
+
+        // Starts a new row when `width` more columns do not fit on the current one; a
+        // character on a row of its own stays there, however wide.
+        let make_room = |rows: &mut Vec<_>, row: &mut Vec<_>, row_width: &mut usize, width| {
+            if *row_width + width > max_width && !row.is_empty() {
+                rows.push(std::mem::take(row));
+                *row_width = 0;
+            }
+        };
+
+        for cell in cells(line.iter().copied(), tab_width) {
+            if cell.is_notation() {
+                make_room(&mut rows, &mut row, &mut row_width, cell.width);
+            }
+            let width = cell.drawn_char_width();
+            for _ in 0..cell.drawn_len() {
+                make_room(&mut rows, &mut row, &mut row_width, width);
+                row.push((cell.index, width));
+                row_width += width;
+            }
+        }
+
+        if !row.is_empty() {
+            rows.push(row);
+        }
+
+        rows
+    }
+
+    /// Splits the spans of a line's drawn text (with tabs and control characters already
+    /// replaced, see [`crate::helper::Cell::push_visible`]) into the `rows` [`Self::wrap_line`] found for the
+    /// line, so the drawing, the cursor and the mouse share one layout.
+    pub(crate) fn wrap_rows<'a>(
+        spans: Vec<Span<'a>>,
+        rows: &[Vec<(usize, usize)>],
+    ) -> Vec<Vec<Span<'a>>> {
+        let mut wrapped = Vec::with_capacity(rows.len());
+        let mut row = Vec::new();
+        let mut row_index = 0;
+        let mut left = rows.first().map_or(usize::MAX, Vec::len);
 
         for span in spans {
-            // If adding this span exceeds the max width, handle wrapping
-            if current_line_width + span_width(&span, tab_width) > max_width {
-                let mut remaining_span = span.clone();
-                let mut split_at = max_width - current_line_width;
-
-                while span_width(&remaining_span, tab_width) > split_at {
-                    let (fitting_part, rest) =
-                        Self::split_span_at(remaining_span, split_at, tab_width);
-                    current_line.push(fitting_part.clone());
-                    wrapped_lines.push(current_line.clone());
-
-                    // Prepare for the next line
-                    current_line.clear();
-                    remaining_span = rest;
-                    split_at = max_width;
+            let mut rest = span.content.into_owned();
+            while !rest.is_empty() {
+                let len = rest.chars().count();
+                if len <= left || row_index + 1 >= rows.len() {
+                    left = left.saturating_sub(len);
+                    row.push(Span::styled(rest, span.style));
+                    break;
                 }
-
-                // Add remaining part to the current line
-                current_line_width = span_width(&remaining_span, tab_width);
-                current_line.push(remaining_span);
-            } else {
-                // No wrapping needed, just add the span
-                current_line_width += span_width(&span, tab_width);
-                current_line.push(span);
+                let (head, tail) = split_str_at(&rest, left);
+                if !head.is_empty() {
+                    row.push(Span::styled(head, span.style));
+                }
+                wrapped.push(std::mem::take(&mut row));
+                row_index += 1;
+                left = rows.get(row_index).map_or(usize::MAX, Vec::len);
+                rest = tail;
             }
         }
 
-        // Add any remaining content as the last line
-        if !current_line.is_empty() {
-            wrapped_lines.push(current_line);
+        if !row.is_empty() {
+            wrapped.push(row);
         }
 
-        wrapped_lines
-    }
-
-    fn split_str_at(s: Cow<'_, str>, split_at: usize, tab_width: usize) -> (String, String) {
-        let mut current_width = 0;
-        for (i, ch) in s.chars().enumerate() {
-            current_width += char_width(ch, tab_width);
-            if current_width > split_at {
-                let (a, b) = split_str_at(s, i);
-                return (a.clone(), b.clone());
-            }
-        }
-
-        (s.to_string(), String::new())
-    }
-
-    fn split_span_at(span: Span, split_at: usize, tab_width: usize) -> (Span, Span) {
-        let (a, b) = Self::split_str_at(span.content, split_at, tab_width);
-        (Span::styled(a, span.style), Span::styled(b, span.style))
+        wrapped
     }
 }
 
@@ -118,10 +92,16 @@ impl LineWrapper {
 mod tests {
     use super::*;
 
+    fn wrap(spans: Vec<Span<'_>>, max_width: usize) -> Vec<Vec<Span<'_>>> {
+        let line: Vec<char> = spans.iter().flat_map(|s| s.content.chars()).collect();
+        let rows = LineWrapper::wrap_line(&line, max_width, 4);
+        LineWrapper::wrap_rows(spans, &rows)
+    }
+
     #[test]
     fn test_wrap_spans() {
         let spans = vec![Span::raw("Hello"), Span::raw("World")];
-        let wrapped_spans = LineWrapper::wrap_spans(spans, 3, 0);
+        let wrapped_spans = wrap(spans, 3);
 
         assert_eq!(wrapped_spans[0], vec![Span::raw("Hel")]);
         assert_eq!(wrapped_spans[1], vec![Span::raw("lo"), Span::raw("W")]);
@@ -132,30 +112,18 @@ mod tests {
     #[test]
     fn test_wrap_spans_with_emoji() {
         let spans = vec![Span::raw("Hell🙂!")];
-        let wrapped_spans = LineWrapper::wrap_spans(spans, 4, 0);
+        let wrapped_spans = wrap(spans, 4);
 
         assert_eq!(wrapped_spans[0], vec![Span::raw("Hell")]);
         assert_eq!(wrapped_spans[1], vec![Span::raw("🙂!")]);
     }
 
     #[test]
-    fn test_split_span_at_with_emoji() {
-        let span = Span::raw("🙂!");
-        let (left, right) = LineWrapper::split_span_at(span, 2, 0);
+    fn test_line_wrapper_row_count() {
+        let line: Vec<char> = "abcde".chars().collect();
+        assert_eq!(LineWrapper::wrap_line(&line, 3, 4).len(), 2);
 
-        assert_eq!(left, Span::raw("🙂"));
-        assert_eq!(right, Span::raw("!"));
-    }
-
-    fn test_line_wrapper_determine_split() {
-        let line_widths = LineWrapper::determine_split(5, 3);
-
-        assert_eq!(line_widths[0], 3);
-        assert_eq!(line_widths[1], 2);
-
-        let line_widths = LineWrapper::determine_split(6, 3);
-
-        assert_eq!(line_widths[0], 3);
-        assert_eq!(line_widths[1], 3);
+        let line: Vec<char> = "abcdef".chars().collect();
+        assert_eq!(LineWrapper::wrap_line(&line, 3, 4).len(), 2);
     }
 }

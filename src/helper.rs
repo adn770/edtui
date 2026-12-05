@@ -1,5 +1,6 @@
 use jagged::index::RowIndex;
 use ratatui_core::{layout::Rect, text::Span};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{EditorMode, EditorState, Index2, Lines};
 
@@ -206,29 +207,191 @@ pub(crate) fn find_matching_bracket(lines: &Lines, index: Index2) -> Option<Inde
     None
 }
 
-/// Determines the unicode width of a char.
-pub(crate) fn char_width(ch: char, tab_width: usize) -> usize {
-    use unicode_width::UnicodeWidthChar;
-    if ch == '\t' {
-        return tab_width;
+/// How a character of a line is drawn on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Glyph {
+    /// A tab: blanks up to the next tab stop.
+    Tab,
+    /// A C0 control character or DEL, in caret notation (`^[`, `^?`).
+    Caret(char),
+    /// A C1 control character, as its code in angle brackets (`<9b>`).
+    Hex(u32),
+    /// Any other character, drawn as itself.
+    Plain(char),
+}
+
+impl Glyph {
+    /// The single place that decides how each character is drawn.
+    fn of(ch: char) -> Self {
+        match ch {
+            '\t' => Self::Tab,
+            '\u{0}'..='\u{1f}' => Self::Caret(char::from(b'@' + ch as u8)),
+            '\u{7f}' => Self::Caret('?'),
+            '\u{80}'..='\u{9f}' => Self::Hex(ch as u32),
+            _ => Self::Plain(ch),
+        }
     }
-    ch.width().unwrap_or(0)
+
+    /// The number of columns the glyph takes when it starts in screen column `col`. A
+    /// `tab_width` of 0 draws a tab as nothing, as edtui did before tab stops.
+    fn width(self, col: usize, tab_width: usize) -> usize {
+        match self {
+            Self::Tab if tab_width == 0 => 0,
+            Self::Tab => tab_width - col % tab_width,
+            Self::Caret(_) => 2,
+            Self::Hex(_) => 4,
+            Self::Plain(ch) => ch.width().unwrap_or(0),
+        }
+    }
+
+    /// Appends the text drawn for the glyph when it takes `width` columns.
+    fn push(self, out: &mut String, width: usize) {
+        match self {
+            Self::Tab => out.extend(std::iter::repeat_n(' ', width)),
+            Self::Caret(c) => {
+                out.push('^');
+                out.push(c);
+            }
+            Self::Hex(code) => out.push_str(&format!("<{code:02x}>")),
+            Self::Plain(ch) => out.push(ch),
+        }
+    }
 }
 
-/// Determines the unicode width of chars.
-pub(crate) fn chars_width(chars: &[char], tab_width: usize) -> usize {
+/// A character of a line as laid out on screen, with tab stops measured from the start of the
+/// line (see [`cells`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cell {
+    /// The index of the character in the line.
+    pub(crate) index: usize,
+    /// The screen column where the character starts, counted from the start of the line.
+    pub(crate) start: usize,
+    /// The number of columns the character takes.
+    pub(crate) width: usize,
+    glyph: Glyph,
+}
+
+impl Cell {
+    /// The screen column right after the character.
+    pub(crate) fn end(&self) -> usize {
+        self.start + self.width
+    }
+
+    /// Whether the character is drawn as a caret or hexadecimal notation (`^[`, `<9b>`), which
+    /// a wrapped line keeps whole on one row.
+    pub(crate) fn is_notation(&self) -> bool {
+        matches!(self.glyph, Glyph::Caret(_) | Glyph::Hex(_))
+    }
+
+    /// The number of characters drawn for the character: one for a character drawn as
+    /// itself, one per column for a tab or a control character's notation.
+    pub(crate) fn drawn_len(&self) -> usize {
+        match self.glyph {
+            Glyph::Plain(_) => 1,
+            Glyph::Tab | Glyph::Caret(_) | Glyph::Hex(_) => self.width,
+        }
+    }
+
+    /// The number of columns each character drawn for the character takes.
+    pub(crate) fn drawn_char_width(&self) -> usize {
+        match self.glyph {
+            Glyph::Plain(_) => self.width,
+            Glyph::Tab | Glyph::Caret(_) | Glyph::Hex(_) => 1,
+        }
+    }
+
+    /// Appends to `out` the text drawn for the character right of screen column `edge`. A
+    /// tab becomes spaces up to its stop, a C0 control character or DEL its caret notation
+    /// (`^@` to `^_`, `^?`), a C1 control character its code in angle brackets (`<80>` to
+    /// `<9f>`). When `edge` falls inside the character, the columns right of it show the
+    /// remaining part of a tab or a notation, or blanks for a wide character.
+    pub(crate) fn push_visible(&self, out: &mut String, edge: usize) {
+        if self.start >= edge {
+            self.glyph.push(out, self.width);
+        } else if self.end() > edge {
+            let cut = edge - self.start;
+            if let Glyph::Plain(_) = self.glyph {
+                out.extend(std::iter::repeat_n(' ', self.width - cut));
+            } else {
+                let mut drawn = String::new();
+                self.glyph.push(&mut drawn, self.width);
+                out.extend(drawn.chars().skip(cut));
+            }
+        }
+    }
+}
+
+/// Lays out the characters of a line from screen column 0, with tab stops every `tab_width`
+/// columns and control characters in caret or hexadecimal notation.
+pub(crate) fn cells(
+    chars: impl IntoIterator<Item = char>,
+    tab_width: usize,
+) -> impl Iterator<Item = Cell> {
     chars
-        .iter()
-        .fold(0, |sum, ch| sum + char_width(*ch, tab_width))
+        .into_iter()
+        .enumerate()
+        .scan(0, move |col, (index, ch)| {
+            let glyph = Glyph::of(ch);
+            let start = *col;
+            let width = glyph.width(start, tab_width);
+            *col += width;
+            Some(Cell {
+                index,
+                start,
+                width,
+                glyph,
+            })
+        })
 }
 
-/// Determines the unicode width of a span.
-pub(crate) fn span_width(s: &Span, tab_width: usize) -> usize {
-    use unicode_width::UnicodeWidthStr;
-    s.content
-        .as_ref()
-        .replace('\t', &" ".repeat(tab_width))
-        .width()
+/// Determines the screen width of a line drawn from column 0 (see [`cells`]).
+pub(crate) fn chars_width(chars: &[char], tab_width: usize) -> usize {
+    cells(chars.iter().copied(), tab_width)
+        .last()
+        .map_or(0, |cell| cell.end())
+}
+
+/// Returns the screen column where character `col` of `line` starts and the number of columns
+/// it takes. Positions past the end of the line take one column each, as a cursor there does.
+pub(crate) fn display_cell(line: &[char], col: usize, tab_width: usize) -> (usize, usize) {
+    match cells(line.iter().copied(), tab_width).nth(col) {
+        Some(cell) => (cell.start, cell.width),
+        None => (chars_width(line, tab_width) + (col - line.len()), 1),
+    }
+}
+
+/// Returns the character of `line` drawn in screen column `x`, counted from the start of the
+/// line: the inverse of [`display_cell`]. Columns past the end of the line count one
+/// character each, as positions there do.
+pub(crate) fn char_at_column(line: &[char], x: usize, tab_width: usize) -> usize {
+    let mut end = 0;
+    for cell in cells(line.iter().copied(), tab_width) {
+        if x < cell.end() {
+            return cell.index;
+        }
+        end = cell.end();
+    }
+    line.len() + (x - end)
+}
+
+/// Counts the characters drawn, from the start of the line, for the characters of `line`
+/// before position `col` (see [`Cell::drawn_len`]). Positions past the end of the line count
+/// one each.
+///
+/// Wrapped rows are found by counting drawn characters rather than columns, because a row
+/// may end short of the view's width when the wide character or the control character's
+/// notation after it moved to the next row.
+pub(crate) fn drawn_char_count(line: &[char], col: usize, tab_width: usize) -> usize {
+    let in_line = col.min(line.len());
+    let drawn: usize = cells(line[..in_line].iter().copied(), tab_width)
+        .map(|cell| cell.drawn_len())
+        .sum();
+    drawn + (col - in_line)
+}
+
+/// Determines the screen width of a span of drawn text (see [`Cell::push_visible`]).
+pub(crate) fn span_width(s: &Span) -> usize {
+    s.content.as_ref().width()
 }
 
 /// Splits span into two at an index. Other than [`str::split_at`], this method
@@ -239,10 +402,6 @@ pub(crate) fn split_str_at<T: AsRef<str>>(s: T, mid: usize) -> (String, String) 
     let second_half: String = chars.collect();
 
     (first_half, second_half)
-}
-
-pub(crate) fn replace_tabs_in_span(span: &mut Span, tab_width: usize) {
-    span.content = span.content.replace('\t', &" ".repeat(tab_width)).into();
 }
 
 pub(crate) fn rect_indent_y(rect: Rect, offset: usize) -> Rect {
