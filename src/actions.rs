@@ -169,7 +169,7 @@ impl Execute for SwitchMode {
             }
             EditorMode::Insert => {
                 if ![EditorMode::Insert, EditorMode::Search].contains(&state.mode) {
-                    state.capture();
+                    state.record_undo_step();
                 }
             }
             EditorMode::Search => {}

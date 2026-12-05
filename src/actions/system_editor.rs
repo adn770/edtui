@@ -45,7 +45,7 @@ pub fn open<B: Backend>(state: &mut EditorState, terminal: &mut Terminal<B>) -> 
         return Ok(());
     }
 
-    state.capture();
+    state.record_undo_step();
 
     let content = state.lines.to_string();
 
@@ -60,11 +60,19 @@ pub fn open<B: Backend>(state: &mut EditorState, terminal: &mut Terminal<B>) -> 
 
     let edited = result.map_err(std::io::Error::other)?;
 
-    state.lines = Lines::from(edited.trim_end_matches('\n'));
-    state.cursor = Index2::new(0, 0);
-    state.selection = None;
+    apply_edited_text(state, &edited);
 
     Ok(())
+}
+
+/// Replaces the buffer with the text returned by the system editor.
+///
+/// The revision rises only if the text differs, so closing the system editor
+/// without a change leaves it as it was.
+fn apply_edited_text(state: &mut EditorState, edited: &str) {
+    state.replace_lines(Lines::from(edited.trim_end_matches('\n')));
+    state.cursor = Index2::new(0, 0);
+    state.selection = None;
 }
 
 /// Returns whether a system editor request is currently pending.
@@ -82,4 +90,28 @@ pub fn open<B: Backend>(state: &mut EditorState, terminal: &mut Terminal<B>) -> 
 #[must_use]
 pub fn is_pending(state: &EditorState) -> bool {
     state.system_edit_requested
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_edited_text;
+    use crate::{EditorState, Lines};
+
+    #[test]
+    fn ac2_system_editor_change_increases_revision() {
+        let mut state = EditorState::new(Lines::from("abc"));
+        let before = state.revision();
+        apply_edited_text(&mut state, "abX\n");
+        assert_eq!(state.lines, Lines::from("abX"));
+        assert!(state.revision() > before);
+    }
+
+    #[test]
+    fn ac6_system_editor_without_change_leaves_revision() {
+        let mut state = EditorState::new(Lines::from("abc"));
+        let before = state.revision();
+        apply_edited_text(&mut state, "abc\n");
+        assert_eq!(state.lines, Lines::from("abc"));
+        assert_eq!(state.revision(), before);
+    }
 }

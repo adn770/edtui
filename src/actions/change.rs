@@ -171,14 +171,15 @@ pub struct ChangeSelection;
 impl Execute for ChangeSelection {
     fn execute(&mut self, state: &mut EditorState) {
         if let Some(selection) = state.selection.take() {
-            state.capture();
-            let deleted = delete_selection(state, &selection);
-            state.clip.set_text(deleted.into());
-            if selection.line_mode {
-                let row = selection.start().row;
-                state.lines.insert(RowIndex::new(row), vec![]);
-                state.cursor = Index2::new(row, 0);
-            }
+            state.record_edit(|state| {
+                let deleted = delete_selection(state, &selection);
+                state.clip.set_text(deleted.into());
+                if selection.line_mode {
+                    let row = selection.start().row;
+                    state.lines.insert(RowIndex::new(row), vec![]);
+                    state.cursor = Index2::new(row, 0);
+                }
+            });
         }
     }
 

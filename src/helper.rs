@@ -4,7 +4,16 @@ use ratatui_core::{layout::Rect, text::Span};
 use crate::{EditorMode, EditorState, Index2, Lines};
 
 /// Inserts a character into the lines data at the given `index`.
-pub(crate) fn insert_char(lines: &mut Lines, index: &mut Index2, ch: char, skip_move: bool) {
+///
+/// Returns whether the character was inserted. It is not when `index.row`
+/// lies past the end of `lines` (beyond the row just after the last one,
+/// which gets a new empty line).
+pub(crate) fn insert_char(
+    lines: &mut Lines,
+    index: &mut Index2,
+    ch: char,
+    skip_move: bool,
+) -> bool {
     if lines.len() == index.row {
         lines.push(Vec::new());
     }
@@ -12,7 +21,7 @@ pub(crate) fn insert_char(lines: &mut Lines, index: &mut Index2, ch: char, skip_
         line_break(lines, index);
     } else {
         let Some(len_col) = lines.len_col(index.row) else {
-            return;
+            return false;
         };
         if index.col > len_col {
             index.col = len_col.saturating_sub(1);
@@ -22,6 +31,7 @@ pub(crate) fn insert_char(lines: &mut Lines, index: &mut Index2, ch: char, skip_
             index.col += 1;
         }
     }
+    true
 }
 
 /// Inserts a string into the lines data at the given `index`.

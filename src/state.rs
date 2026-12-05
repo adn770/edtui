@@ -1,6 +1,7 @@
 //! The editors state
 pub mod highlight;
 pub mod mode;
+mod revision;
 mod search;
 pub mod selection;
 mod undo;
@@ -47,6 +48,9 @@ pub struct EditorState {
 
     /// Stack for redo operations.
     pub(crate) redo: Stack,
+
+    /// Counts the changes to the text, see [`EditorState::revision`].
+    pub(crate) revision: u64,
 
     /// Clipboard for yank and paste operations.
     pub(crate) clip: Clipboard,
@@ -98,6 +102,7 @@ impl EditorState {
             search: SearchState::default(),
             undo: Stack::new(),
             redo: Stack::new(),
+            revision: 0,
             clip: Clipboard::default(),
             last_change: None,
             last_insert: None,

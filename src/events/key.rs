@@ -1149,7 +1149,7 @@ impl KeyEventHandler {
                     || key_input.modifiers == input::Modifiers::SHIFT
                 {
                     if self.capture_on_insert {
-                        state.capture();
+                        state.record_undo_step();
                     }
                     InsertChar(c).execute(state);
                     return;
@@ -1160,7 +1160,7 @@ impl KeyEventHandler {
                 && key_input.modifiers == input::Modifiers::NONE
             {
                 if self.capture_on_insert {
-                    state.capture();
+                    state.record_undo_step();
                 }
                 InsertChar('\t').execute(state);
                 return;
