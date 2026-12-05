@@ -116,6 +116,15 @@ impl SyntaxHighlighter {
         }
     }
 
+    /// Sets the function that turns each syntect foreground colour into the colour drawn.
+    #[must_use]
+    pub fn color_map<F>(self, _convert: F) -> Self
+    where
+        F: Fn(crate::syntect::highlighting::Color) -> Color + Send + Sync + 'static,
+    {
+        todo!("S104")
+    }
+
     /// Set a custom theme. If you would like to use a predefined
     /// theme use [`theme_by_name`].
     #[must_use]
