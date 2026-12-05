@@ -55,12 +55,10 @@ impl InternalSpan {
             return None;
         }
 
-        Some(Self::split_spans(
-            spans,
-            start_col,
-            end_col,
-            &highlight.style,
-        ))
+        // Layering rule of `Highlight::style`, shared with `line_into_spans_with_selections`.
+        Some(Self::split_spans_with(spans, start_col, end_col, |under| {
+            under.patch(highlight.style)
+        }))
     }
 
     /// Splits spans by `crop_at` from the left.
@@ -112,11 +110,24 @@ impl InternalSpan {
         }
     }
 
+    /// Splits spans at `split_start..=split_end` and gives the covered part `style`,
+    /// replacing the style underneath.
     fn split_spans(
         spans: &[Self],
         split_start: usize,
         split_end: usize,
         style: &Style,
+    ) -> Vec<Self> {
+        Self::split_spans_with(spans, split_start, split_end, |_| *style)
+    }
+
+    /// Splits spans at `split_start..=split_end` and gives each covered part the style that
+    /// `style_over` derives from the style of the span it came from.
+    fn split_spans_with(
+        spans: &[Self],
+        split_start: usize,
+        split_end: usize,
+        style_over: impl Fn(&Style) -> Style,
     ) -> Vec<Self> {
         let mut new_spans: Vec<InternalSpan> = Vec::new();
         let mut offset = 0;
@@ -135,7 +146,7 @@ impl InternalSpan {
             else if split_start <= span_start && split_end < span_end {
                 let split_point = split_end - span_start + 1;
                 let (left, right) = split_str_at(&span.content, split_point);
-                new_spans.push(InternalSpan::new(left, style));
+                new_spans.push(InternalSpan::new(left, &style_over(&span.style)));
                 new_spans.push(InternalSpan::new(right, &span.style));
             }
             // Case d: Split back
@@ -143,7 +154,7 @@ impl InternalSpan {
                 let split_point = split_start - span_start;
                 let (left, right) = split_str_at(&span.content, split_point);
                 new_spans.push(InternalSpan::new(left, &span.style));
-                new_spans.push(InternalSpan::new(right, style));
+                new_spans.push(InternalSpan::new(right, &style_over(&span.style)));
             }
             // Case e: Split middle
             else if split_start > span_start && split_end < span_end {
@@ -153,12 +164,15 @@ impl InternalSpan {
                 let (middle, right) = split_str_at(&rest, split_back - split_front);
 
                 new_spans.push(InternalSpan::new(left, &span.style));
-                new_spans.push(InternalSpan::new(middle, style));
+                new_spans.push(InternalSpan::new(middle, &style_over(&span.style)));
                 new_spans.push(InternalSpan::new(right, &span.style));
             }
             // Case f: Split none (entire span is between split_start and split_end)
             else if split_start <= span_start && split_end >= span_end {
-                new_spans.push(InternalSpan::new(span.content.clone(), style));
+                new_spans.push(InternalSpan::new(
+                    span.content.clone(),
+                    &style_over(&span.style),
+                ));
             }
 
             offset += span_len;
@@ -181,6 +195,11 @@ impl From<InternalSpan> for Span<'_> {
 }
 
 /// Converts a line into a vector of `Span`s, applying styles based on the given selections.
+///
+/// Highlight ranges follow the layering rule of [`Highlight::style`]: the ranges covering a
+/// character are patched over `base_style` in the order given, as
+/// `line_into_highlighted_spans_with_selections` patches them over the syntax colours.
+/// Selections replace the style underneath.
 pub(crate) fn line_into_spans_with_selections<'a>(
     line: &[char],
     selections: &[&Option<Selection>],
@@ -198,17 +217,18 @@ pub(crate) fn line_into_spans_with_selections<'a>(
     for (i, &ch) in line.iter().skip(col_skips).enumerate() {
         let position = Index2::new(row_index, col_skips + i);
 
-        // Determine style: selection takes priority, then highlights, then base
+        // Determine style: selection takes priority, else highlights layered over base
         let new_style = if selections
             .iter()
             .filter_map(|s| s.as_ref())
             .any(|s| s.contains(&position))
         {
             *selection_style
-        } else if let Some(h) = highlights.iter().find(|h| h.contains(&position)) {
-            h.style
         } else {
-            *base_style
+            highlights
+                .iter()
+                .filter(|h| h.contains(&position))
+                .fold(*base_style, |style, h| style.patch(h.style))
         };
 
         if i != 0 && new_style != current_style {
@@ -361,6 +381,7 @@ fn spans_width(spans: &[Span], tab_width: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui_core::style::{Color, Modifier};
 
     #[test]
     fn test_internal_line_into_spans() {
@@ -379,6 +400,39 @@ mod tests {
         // then span is split into highlighted spans
         assert_eq!(spans[0], Span::styled("Hel", hightlighted));
         assert_eq!(spans[1], Span::styled("lo", base));
+    }
+
+    #[test]
+    fn ac5_highlight_span_is_base_style_patched_with_range_style() {
+        // given a base style and a range that sets only a background
+        let base = Style::default()
+            .fg(Color::White)
+            .bg(Color::Black)
+            .add_modifier(Modifier::BOLD);
+        let range_style = Style::default().bg(Color::Green);
+        let highlight = Highlight::new(Index2::new(0, 1), Index2::new(0, 3), range_style);
+        let line = "Hello".chars().collect::<Vec<char>>();
+
+        // when the line is turned into spans without a syntax highlighter
+        let spans = line_into_spans_with_selections(
+            &line,
+            &[],
+            &[highlight],
+            0,
+            0,
+            &base,
+            &Style::default(),
+        );
+
+        // then the covered span carries the base style with the range patched over it
+        assert_eq!(
+            spans,
+            vec![
+                Span::styled("H", base),
+                Span::styled("ell", base.patch(range_style)),
+                Span::styled("o", base),
+            ]
+        );
     }
 
     #[test]
