@@ -60,6 +60,7 @@ let event_handler = EditorEventHandler::new(key_handler);
 | `.theme(EditorTheme)`                            | Sets the editor theme (see [Theming](#theming)).             |
 | `.wrap(bool)`                                    | Enables line wrapping.                                       |
 | `.tab_width(usize)`                              | Number of spaces used to render a tab.                       |
+| `.free_hscroll(bool)`                            | Keeps the horizontal offset instead of following the cursor. |
 | `.line_numbers(LineNumbers)`                     | Shows absolute or relative line numbers.                     |
 | `.single_line(bool)`                             | Restricts the editor to a single line.                       |
 | `.syntax_highlighter(Option<SyntaxHighlighter>)` | Enables syntax highlighting (`syntax-highlighting` feature). |

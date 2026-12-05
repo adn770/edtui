@@ -175,7 +175,11 @@ impl EditorState {
     /// should be displayed. It accounts for viewport scrolling, line wrapping,
     /// tab width, and the editor's position on screen.
     ///
-    /// Returns `None` if the editor has not been rendered yet.
+    /// Returns `None` if the editor has not been rendered yet, or if the last
+    /// render used [`EditorView::free_hscroll`] and the cursor's column lay
+    /// outside the visible columns.
+    ///
+    /// [`EditorView::free_hscroll`]: crate::EditorView::free_hscroll
     #[must_use]
     pub fn cursor_screen_position(&self) -> Option<Position> {
         self.view.cursor_screen_position
@@ -247,7 +251,10 @@ impl EditorState {
     /// - `y` is the vertical offset (row)
     ///
     /// Note: The viewport may be adjusted during the next render to keep the
-    /// cursor visible, depending on the cursor position.
+    /// cursor visible, depending on the cursor position. With
+    /// [`EditorView::free_hscroll`] on, the horizontal offset is kept as set.
+    ///
+    /// [`EditorView::free_hscroll`]: crate::EditorView::free_hscroll
     pub fn set_viewport_offset(&mut self, x: usize, y: usize) {
         self.view.viewport.x = x;
         self.view.viewport.y = y;
